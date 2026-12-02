@@ -52,6 +52,7 @@ pub mod host;
 mod inspect;
 mod launcher;
 pub mod navigate;
+pub mod outbox;
 mod paths;
 pub mod pins;
 pub mod plan_gate;
@@ -140,6 +141,9 @@ pub struct Config {
     /// `~/.eigenform/feeds.json`: the local providers behind the rail's "Needs you"
     /// section. None = no feeds.
     pub feeds_file: Option<PathBuf>,
+    /// `~/.eigenform/outbound.json`: which tool calls reach people and so wait for an
+    /// approved outbox ([`outbox`]). None or absent = nothing is gated.
+    pub outbound_file: Option<PathBuf>,
 }
 
 /// Shared router state: pure [`Config`] plus the runtime [`host::SessionHost`]. `Config`
@@ -171,6 +175,8 @@ pub struct AppState {
     pub focus: Arc<focus::FocusHub>,
     /// What each feed last advertised; `/api/feeds/act` only sends from here.
     pub feeds: Arc<feeds::FeedHub>,
+    /// Outboxes sessions submitted for approval, and the decisions waiting to reach them.
+    pub outbox: Arc<outbox::OutboxGate>,
 }
 
 /// Build the eigenform HTTP/WS router. `GET /pty` upgrades to a websocket bridged to a
@@ -202,6 +208,19 @@ pub fn app(config: Config) -> Router {
             post(plan_gate::plan_review_hook_route),
         )
         .route("/api/hooks/turn/{token}", post(turns::turn_hook_route))
+        .route(
+            "/api/hooks/outbound/{token}",
+            post(outbox::outbound_hook_route),
+        )
+        .route("/api/outboxes", get(outbox::outboxes_route))
+        .route(
+            "/api/outboxes/{id}/file/{name}",
+            get(outbox::outbox_file_route),
+        )
+        .route(
+            "/api/outboxes/{id}/decision",
+            post(outbox::outbox_decision_route),
+        )
         .route("/api/plan-reviews", get(plan_gate::plan_reviews_route))
         .route(
             "/api/plan-reviews/{id}/plan",
@@ -291,6 +310,7 @@ pub fn app(config: Config) -> Router {
         turns: Arc::new(turns::SessionTurns::default()),
         focus: Arc::new(focus::FocusHub::default()),
         feeds: Arc::new(feeds::FeedHub::default()),
+        outbox: Arc::new(outbox::OutboxGate::default()),
     };
     router.with_state(state)
 }

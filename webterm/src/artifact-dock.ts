@@ -1,14 +1,16 @@
 // The artifact pane's dock — a GLOBAL toggle (top bar) that follows the active tab,
 // sitting between the terminal stack and the inspect dock. It hosts the artifact pane
 // (artifacts.ts): what the session made, sandboxed, plus annotate and the plan gate's
-// reviews. Open state and width persist across reloads.
+// reviews and the outbox gate's outboxes. Open state and width persist across reloads.
 //
-// Plan reviews: a review for the active session opens the pane, once per review —
+// Plan reviews and pending outboxes: one for the active session opens the pane, once per review —
 // whether the review or the tab arrived first — so closing it mid-review sticks.
 
 import { makeDragHandle, el } from "./dom.ts";
 import { mountArtifactPane } from "./artifacts.ts";
 import type { ArtifactPaneHandle, PlanReview } from "./artifacts.ts";
+import { pendingOutboxes } from "./outbox.ts";
+import type { Outbox } from "./outbox.ts";
 import { artifactWidthFromPointer, ARTIFACT_DEFAULT_W, type TabDescriptor } from "./shell-helpers.ts";
 
 const LS_ARTIFACT = "eigenform:term:artifact:v1"; // "1" = artifact pane open
@@ -35,6 +37,10 @@ export interface ArtifactDockHandle {
   setReviews(reviews: PlanReview[], activeUuid: string | null): boolean;
   /** Reviews as last set (for the rail's "plan review" chip). */
   reviews(): PlanReview[];
+  /** New outbox list. Like setReviews: true when it opened the pane for the active session. */
+  setOutboxes(outboxes: Outbox[], activeUuid: string | null): boolean;
+  /** Outboxes waiting on the operator, as last set. */
+  pendingOutboxes(): Outbox[];
 }
 
 export function mountArtifactDock(deps: {
@@ -50,6 +56,7 @@ export function mountArtifactDock(deps: {
   let open = localStorage.getItem(LS_ARTIFACT) === "1";
   let pane: ArtifactPaneHandle | null = null;
   let reviews: PlanReview[] = [];
+  let outboxes: Outbox[] = [];
   const autoOpened = new Set<string>();
 
   let width = artifactWidthFromPointer(0, readNum(LS_ARTIFACT_W, ARTIFACT_DEFAULT_W));
@@ -63,7 +70,11 @@ export function mountArtifactDock(deps: {
 
   /** Open (state only) when the active session has a review that hasn't opened it yet. */
   function autoOpen(activeUuid: string | null): boolean {
-    const review = reviews.find((r) => r.sessionId === activeUuid && !autoOpened.has(r.id));
+    const waiting = [
+      ...reviews.map((r) => ({ id: r.id, sessionId: r.sessionId })),
+      ...pendingOutboxes(outboxes).map((o) => ({ id: o.id, sessionId: o.sessionId })),
+    ];
+    const review = waiting.find((r) => r.sessionId === activeUuid && !autoOpened.has(r.id));
     if (!review) return false;
     autoOpened.add(review.id);
     if (open) return false;
@@ -84,6 +95,7 @@ export function mountArtifactDock(deps: {
     pane ??= mountArtifactPane(host, { stage: deps.stage });
     pane.setSession(active?.uuid ?? null);
     pane.setReviews(reviews);
+    pane.setOutboxes(outboxes);
   }
 
   makeDragHandle(
@@ -113,5 +125,12 @@ export function mountArtifactDock(deps: {
       return opened;
     },
     reviews: () => reviews,
+    setOutboxes(next, activeUuid) {
+      outboxes = next;
+      const opened = autoOpen(activeUuid);
+      pane?.setOutboxes(outboxes);
+      return opened;
+    },
+    pendingOutboxes: () => pendingOutboxes(outboxes),
   };
 }

@@ -179,6 +179,16 @@ impl SessionTurns {
             .apply(event);
     }
 
+    /// The pty spawned with `token`.
+    pub fn pty_of(&self, token: &str) -> Option<PtyId> {
+        self.token_of
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(_, t)| t.as_str() == token)
+            .map(|(p, _)| *p)
+    }
+
     /// The turn state of `pty`, if it was spawned with hooks and any have arrived.
     pub fn state_of(&self, pty: PtyId) -> Option<TurnState> {
         let token = self
@@ -223,6 +233,10 @@ pub fn settings_arg(port: u16, token: &str) -> String {
         .collect();
     let forward = format!(
         "curl -s -m 2 -o /dev/null -X POST -H 'content-type: application/json' --data-binary @- {url}"
+    );
+    hooks.insert(
+        "PreToolUse".to_string(),
+        crate::outbox::hook_settings(port, token),
     );
     hooks.insert(
         "SessionStart".to_string(),
@@ -338,6 +352,12 @@ pub(crate) async fn turn_hook_route(
     axum::Json(event): axum::Json<serde_json::Value>,
 ) -> Response {
     state.turns.record(&token, &event);
+    if matches!(
+        event.get("hook_event_name").and_then(|v| v.as_str()),
+        Some("Stop" | "StopFailure")
+    ) {
+        crate::outbox::deliver_wakes(&state, &token);
+    }
     StatusCode::OK.into_response()
 }
 
@@ -489,6 +509,10 @@ mod tests {
             "stdout would become Claude's context"
         );
         assert!(start.ends_with("http://127.0.0.1:4317/api/hooks/turn/abc"));
+        assert_eq!(
+            v["hooks"]["PreToolUse"][0]["hooks"][0]["url"],
+            "http://127.0.0.1:4317/api/hooks/outbound/abc"
+        );
     }
 
     #[test]

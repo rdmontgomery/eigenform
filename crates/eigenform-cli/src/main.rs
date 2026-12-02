@@ -120,6 +120,21 @@ enum Cmd {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
+    /// submit what a session would send to people for the operator's approval
+    Outbox {
+        #[command(subcommand)]
+        action: OutboxAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum OutboxAction {
+    /// submit the outbox in DIR (its outbox.json lists the exact calls). Only works from
+    /// a claude that eigenform launched: its hook takes the submission before this runs.
+    Submit {
+        /// the outbox directory
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -295,6 +310,18 @@ fn main() -> Result<()> {
                 "merge the above into ~/.claude/settings.json (or a project's .claude/settings.json)"
             );
             Ok(())
+        }
+        Cmd::Outbox {
+            action: OutboxAction::Submit { dir },
+        } => {
+            // Reaching here means no eigenform hook took the submission.
+            match eigenform_daemon::outbox::parse(&std::path::absolute(&dir)?) {
+                Ok(_) => anyhow::bail!(
+                    "nothing was submitted: this isn't a claude session eigenform launched, so no \
+                     one is waiting to approve it. Show the outbox to the user and ask instead."
+                ),
+                Err(e) => anyhow::bail!("nothing was submitted, and the outbox is invalid: {e}"),
+            }
         }
         Cmd::Sessions { action } => match action {
             SessionsAction::Show { session, render } => sessions_show(session, render),
@@ -710,6 +737,11 @@ fn daemon(
             home_dir()
                 .context("could not determine home directory")?
                 .join(".eigenform/feeds.json"),
+        ),
+        outbound_file: Some(
+            home_dir()
+                .context("could not determine home directory")?
+                .join(".eigenform/outbound.json"),
         ),
     };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));

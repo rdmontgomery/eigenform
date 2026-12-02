@@ -50,6 +50,8 @@ export interface RailDeps {
   onRefresh: () => void;
   /** True when Claude is waiting on this row's plan (plan gate). */
   hasPlanReview?: (row: RosterRow) => boolean;
+  /** True when this row's session submitted an outbox that waits on the operator. */
+  hasOutbox?: (row: RosterRow) => boolean;
   /** Pin or unpin the row's session (the row's pin toggle, the preview's Pin button). */
   onTogglePin?: (row: RosterRow) => void;
 }
@@ -378,6 +380,12 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       const pending = el("span", "rail-row-review");
       pending.textContent = "plan review";
       pending.title = "Claude is waiting on plan approval: open the session to review it";
+      meta.append(pending);
+    }
+    if (deps.hasOutbox?.(row)) {
+      const pending = el("span", "rail-row-review");
+      pending.textContent = "to approve";
+      pending.title = "This session is waiting on you to approve what it would send";
       meta.append(pending);
     }
     if (row.engine) {

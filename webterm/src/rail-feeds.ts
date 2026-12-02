@@ -1,17 +1,29 @@
 // The rail's "Needs you" section: what local feeds (see docs/plans/2026-11-12-workers-
 // and-feeds-design.md) say is waiting on the operator. Hidden when no feed is
-// configured. Everything a provider sends renders as text, never as HTML.
+// configured and nothing waits. Everything a provider sends renders as text, never as
+// HTML. Outboxes sessions submitted (the outbox gate) list first, as "approve" rows
+// that open the session.
 
 import { el } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { downFeeds, feedRows, formatAge, safeLink } from "./feeds.ts";
 import type { FeedRow, FeedsResponse } from "./feeds.ts";
+import type { Outbox } from "./outbox.ts";
 
 const LS_FEEDS_FOLD = "eigenform:term:rail-feeds-fold:v1";
 const POLL_MS = 30_000;
 
-export function mountRailFeeds(container: HTMLElement): void {
+export interface RailFeedsHandle {
+  /** Outboxes waiting on the operator (outbox gate), oldest first. */
+  setOutboxes(pending: Outbox[]): void;
+}
+
+export function mountRailFeeds(
+  container: HTMLElement,
+  opts: { openOutbox(outbox: Outbox): void },
+): RailFeedsHandle {
   let data: FeedsResponse = { feeds: [] };
+  let outboxes: Outbox[] = [];
   let folded = localStorage.getItem(LS_FEEDS_FOLD) === "1";
   /** `${feed}\0${item}` → the error its last action answered. */
   const rowErrors = new Map<string, string>();
@@ -58,7 +70,7 @@ export function mountRailFeeds(container: HTMLElement): void {
     container.replaceChildren();
     const rows = feedRows(data.feeds);
     const down = downFeeds(data.feeds);
-    const configured = data.feeds.length > 0 || !!data.error;
+    const configured = data.feeds.length > 0 || !!data.error || outboxes.length > 0;
     container.classList.toggle("rail-feeds--empty", !configured);
     if (!configured) return;
 
@@ -70,7 +82,7 @@ export function mountRailFeeds(container: HTMLElement): void {
     label.textContent = "NEEDS YOU";
     const rule = el("span", "rail-group-rule");
     const count = el("span", "rail-group-count");
-    count.textContent = String(rows.length);
+    count.textContent = String(rows.length + outboxes.length);
     header.append(caret, label, rule, count);
     header.addEventListener("click", () => {
       folded = !folded;
@@ -82,6 +94,7 @@ export function mountRailFeeds(container: HTMLElement): void {
 
     const list = el("div", "rail-feeds-list");
     const now = Date.now();
+    for (const o of outboxes) list.append(renderOutbox(o, now));
     for (const row of rows) list.append(renderRow(row, now));
     if (data.error) list.append(dimLine(data.error));
     for (const f of down) {
@@ -96,6 +109,30 @@ export function mountRailFeeds(container: HTMLElement): void {
     const line = el("div", "rail-feed-down");
     line.textContent = text;
     return line;
+  }
+
+  function renderOutbox(o: Outbox, now: number): HTMLElement {
+    const wrap = el("div", "rail-feed-row");
+    const top = el("div", "rail-feed-top");
+    const chip = el("span", "rail-feed-kind");
+    chip.textContent = "approve";
+    const title = el("span", "rail-feed-title");
+    title.textContent = o.title;
+    title.title = o.title;
+    const age = el("span", "rail-feed-age");
+    age.textContent = formatAge(o.createdAt, now);
+    top.append(chip, title, age);
+    const detail = el("div", "rail-feed-detail");
+    const n = o.items.length;
+    detail.textContent = `${n} message${n === 1 ? "" : "s"} to people, waiting on you`;
+    detail.title = o.dir;
+    const actions = el("div", "rail-feed-actions");
+    const open = el("button", "rail-feed-action");
+    open.textContent = "Review";
+    open.addEventListener("click", () => opts.openOutbox(o));
+    actions.append(open);
+    wrap.append(top, detail, actions);
+    return wrap;
   }
 
   function renderRow(row: FeedRow, now: number): HTMLElement {
@@ -153,4 +190,12 @@ export function mountRailFeeds(container: HTMLElement): void {
   void load();
   setInterval(() => void load(), POLL_MS);
   window.addEventListener("focus", () => void load());
+  return {
+    setOutboxes(pending) {
+      const key = (l: Outbox[]) => l.map((o) => o.id).join(",");
+      if (key(pending) === key(outboxes)) return;
+      outboxes = pending;
+      render();
+    },
+  };
 }
