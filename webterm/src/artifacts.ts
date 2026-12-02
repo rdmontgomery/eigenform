@@ -28,6 +28,10 @@ import { icon } from "./icons.ts";
 import { el } from "./dom.ts";
 import { mountAnnotator } from "./annotator.ts";
 import type { AnnotatorHandle } from "./annotator.ts";
+import { mountOutboxView } from "./outbox-view.ts";
+import type { OutboxDecision, OutboxViewHandle } from "./outbox-view.ts";
+import { pendingOutboxes } from "./outbox.ts";
+import type { Outbox } from "./outbox.ts";
 
 /** One row from GET /api/session/:uuid/artifacts (mirrors the daemon's JSON). */
 export interface ArtifactRow {
@@ -103,6 +107,8 @@ export interface ArtifactPaneHandle {
   setSession(uuid: string | null): void;
   /** Plans awaiting review (plan gate). One for this pane's session takes over the pane. */
   setReviews(reviews: PlanReview[]): void;
+  /** Submitted outboxes (outbox gate). A pending one for this pane's session takes over the pane. */
+  setOutboxes(outboxes: Outbox[]): void;
   close(): void;
 }
 
@@ -139,7 +145,9 @@ export function mountArtifactPane(host: HTMLElement, opts: ArtifactPaneOpts): Ar
   const annHost = el("div", "artifact-annotate");
   const reviewBanner = el("div", "artifact-review-banner");
   reviewBanner.style.display = "none";
-  root.append(reviewBanner, head, frame, annHost, empty);
+  const outboxHost = el("div", "artifact-outbox");
+  outboxHost.style.display = "none";
+  root.append(reviewBanner, head, frame, annHost, outboxHost, empty);
   host.append(root);
 
   let uuid: string | null = null;
@@ -155,6 +163,49 @@ export function mountArtifactPane(host: HTMLElement, opts: ArtifactPaneOpts): Ar
   function closeReview() {
     reviewView?.handle.close();
     reviewView = null;
+  }
+  let outboxes: Outbox[] = [];
+  let outboxView: OutboxViewHandle | null = null;
+  function closeOutbox() {
+    outboxView?.close();
+    outboxView = null;
+    outboxHost.style.display = "none";
+  }
+
+  async function decideOutbox(id: string, kind: OutboxDecision, message: string): Promise<string | null> {
+    try {
+      const res = await fetch(`/api/outboxes/${encodeURIComponent(id)}/decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: kind, message }),
+      });
+      return res.ok ? null : (await res.text()) || `HTTP ${res.status}`;
+    } catch (e) {
+      return String(e);
+    }
+  }
+
+  /** Show this session's outbox waiting on the operator, if any. True when it owns the pane. */
+  function renderOutbox(): boolean {
+    const outbox = uuid ? pendingOutboxes(outboxes).find((o) => o.sessionId === uuid) : undefined;
+    if (!outbox) {
+      closeOutbox();
+      return false;
+    }
+    closeAnnotator();
+    head.style.display = "none";
+    frame.style.display = "none";
+    empty.style.display = "none";
+    annHost.style.display = "none";
+    outboxHost.style.display = "";
+    reviewBanner.style.display = "";
+    reviewBanner.textContent = `Waiting on you: "${outbox.title}". Nothing in it is sent until you approve.`;
+    if (outboxView?.id !== outbox.id) {
+      closeOutbox();
+      outboxHost.style.display = "";
+      outboxView = mountOutboxView(outboxHost, outbox, (kind, message) => decideOutbox(outbox.id, kind, message));
+    }
+    return true;
   }
 
   async function decide(id: string, kind: string, message?: string): Promise<boolean> {
@@ -179,6 +230,7 @@ export function mountArtifactPane(host: HTMLElement, opts: ArtifactPaneOpts): Ar
       return false;
     }
     closeAnnotator();
+    closeOutbox();
     head.style.display = "none";
     frame.style.display = "none";
     empty.style.display = "none";
@@ -213,6 +265,7 @@ export function mountArtifactPane(host: HTMLElement, opts: ArtifactPaneOpts): Ar
 
   function render() {
     if (renderReview()) return;
+    if (renderOutbox()) return;
     sel = pickArtifact(rows, sel);
     const row = rows.find((r) => r.path === sel.path) ?? null;
 
@@ -336,6 +389,7 @@ export function mountArtifactPane(host: HTMLElement, opts: ArtifactPaneOpts): Ar
       annotating = false;
       closeAnnotator();
       closeReview();
+      closeOutbox();
       rows = [];
       render();
       if (next) {
@@ -349,11 +403,18 @@ export function mountArtifactPane(host: HTMLElement, opts: ArtifactPaneOpts): Ar
       reviews = next;
       render();
     },
+    setOutboxes(next) {
+      const key = (l: Outbox[]) => l.map((o) => `${o.id}:${o.status}:${o.live}`).join(",");
+      if (key(next) === key(outboxes)) return;
+      outboxes = next;
+      render();
+    },
     close() {
       unsubscribe?.();
       unsubscribe = null;
       closeAnnotator();
       closeReview();
+      closeOutbox();
       root.remove();
     },
   };

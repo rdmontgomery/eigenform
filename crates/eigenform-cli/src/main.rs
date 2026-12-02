@@ -711,6 +711,11 @@ fn daemon(
                 .context("could not determine home directory")?
                 .join(".eigenform/feeds.json"),
         ),
+        outbound_file: Some(
+            home_dir()
+                .context("could not determine home directory")?
+                .join(".eigenform/outbound.json"),
+        ),
     };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let url = format!("http://{addr}");

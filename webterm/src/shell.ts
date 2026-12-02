@@ -90,6 +90,7 @@ import { FACET_HELP } from "./facets.ts";
 import { dueSnoozes, snoozableTab, type Snooze } from "./snooze.ts";
 import { openSnoozeMenu, openSnoozeShelf } from "./snooze-ui.ts";
 import { openTabOrderMenu, type TabOrder } from "./tab-order-ui.ts";
+import { freshIds, pendingOutboxes, type Outbox } from "./outbox.ts";
 
 // Re-export so callers can reach pure helpers via either module.
 export { relativeRecency, reconcileTabs };
@@ -200,7 +201,9 @@ export function mountShell(appEl: HTMLElement): void {
   railSearch.append(searchBox);
 
   const railFeeds = el("div", "rail-feeds rail-feeds--empty");
-  mountRailFeeds(railFeeds);
+  const railFeedsView = mountRailFeeds(railFeeds, {
+    openOutbox: (o) => void openOutbox(o),
+  });
   const railScroll = el("div", "rail-scroll scroll");
   const railLinks = el("div", "rail-links");
   const railFoot = el("button", "rail-foot");
@@ -563,6 +566,62 @@ export function mountShell(appEl: HTMLElement): void {
   // ------------------------------------------------------------------
   // Inspect dock (see dock.ts) — global toggle, follows the active tab.
   // ------------------------------------------------------------------
+
+  // ------------------------------------------------------------------
+  // Outbox gate: what sessions would send to people, waiting on approval
+  // (crates/daemon/src/outbox.rs). Polled while hidden too, more slowly, so a new
+  // one can raise a notification.
+  // ------------------------------------------------------------------
+
+  const outboxSeen = new Set<string>();
+  let outboxesLoaded = false;
+  let pendingOutboxCount = 0;
+
+  async function openOutbox(o: Outbox) {
+    await focusSession(o.sessionId ? { session: o.sessionId } : { pty: o.ptyId });
+    setArtifactOpen(true);
+  }
+
+  function notifyOutbox(o: Outbox) {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const n = new Notification("Waiting on you to approve", { body: o.title, tag: `outbox:${o.id}` });
+    n.onclick = () => {
+      window.focus();
+      void openOutbox(o);
+      n.close();
+    };
+  }
+
+  async function refreshOutboxes() {
+    let list: Outbox[];
+    try {
+      const res = await fetch("/api/outboxes");
+      if (!res.ok) return;
+      list = (await res.json()) as Outbox[];
+    } catch {
+      return; // daemon unreachable — keep the last list
+    }
+    const pending = pendingOutboxes(list);
+    const fresh = new Set(freshIds(outboxSeen, pending));
+    // The first load only learns what is already waiting; it doesn't notify for it.
+    if (outboxesLoaded && !document.hasFocus()) {
+      for (const o of pending) if (fresh.has(o.id)) notifyOutbox(o);
+    }
+    outboxesLoaded = true;
+    pendingOutboxCount = pending.length;
+    syncWakeTitle();
+    railFeedsView.setOutboxes(pending);
+    if (artifactDock.setOutboxes(list, activeTab()?.descriptor.uuid ?? null)) {
+      syncDock();
+      fitActive();
+    }
+    railView.render();
+  }
+
+  // Notification permission needs a user gesture: ask on the first click.
+  if (typeof Notification !== "undefined" && Notification.permission === "default") {
+    document.addEventListener("pointerdown", () => void Notification.requestPermission(), { once: true });
+  }
 
   function setArtifactOpen(open: boolean) {
     artifactDock.setOpen(open);
@@ -1246,6 +1305,8 @@ export function mountShell(appEl: HTMLElement): void {
       onRefresh: () => void refreshRoster(),
       hasPlanReview: (row) =>
         !!row.uuid && artifactDock.reviews().some((r) => r.sessionId === row.uuid),
+      hasOutbox: (row) =>
+        !!row.uuid && artifactDock.pendingOutboxes().some((o) => o.sessionId === row.uuid),
       onTogglePin: (row) => {
         if (!row.uuid) return;
         void setPinned(row.uuid, !railView.isPinned(row)).then((pins) => {
@@ -1487,10 +1548,14 @@ export function mountShell(appEl: HTMLElement): void {
     for (const s of dueSnoozes(snoozes, Date.now())) await wakeSnooze(s, false);
   }
 
-  /** ⏰ in the page title while any woken tab is still unseen. */
+  /** ⏰ while any woken tab is still unseen, ✉ while outboxes wait on approval. */
   function syncWakeTitle() {
     const n = tabs.filter((t) => t.woke).length;
-    document.title = n > 0 ? `⏰ ${n} woke · ${baseTitle}` : baseTitle;
+    const parts = [
+      ...(pendingOutboxCount > 0 ? [`✉ ${pendingOutboxCount} to approve`] : []),
+      ...(n > 0 ? [`⏰ ${n} woke`] : []),
+    ];
+    document.title = parts.length > 0 ? `${parts.join(" · ")} · ${baseTitle}` : baseTitle;
   }
 
   // ------------------------------------------------------------------
@@ -1627,6 +1692,13 @@ export function mountShell(appEl: HTMLElement): void {
   // poll faster than the roster.
   let reviewInterval = setInterval(() => void refreshReviews(), 1500);
   void refreshReviews();
+  let outboxTimer: ReturnType<typeof setTimeout> | null = null;
+  const pollOutboxes = () => {
+    void refreshOutboxes().finally(() => {
+      outboxTimer = setTimeout(pollOutboxes, document.visibilityState === "hidden" ? 20_000 : 2_000);
+    });
+  };
+  pollOutboxes();
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
       clearInterval(pollInterval);
@@ -1637,6 +1709,8 @@ export function mountShell(appEl: HTMLElement): void {
       void refreshRoster();
       void refreshReviews();
       void refreshSnoozes();
+      if (outboxTimer) clearTimeout(outboxTimer);
+      pollOutboxes();
       pollInterval = setInterval(() => void refreshRoster(), 3000);
       reviewInterval = setInterval(() => void refreshReviews(), 1500);
     }
