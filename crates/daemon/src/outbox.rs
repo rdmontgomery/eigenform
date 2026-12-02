@@ -4,10 +4,10 @@
 //! the turn hooks) that POSTs to `/api/hooks/outbound/<token>`. Three things happen
 //! there:
 //!
-//! - **Submit.** A Bash call of `eigenform-outbox submit <dir>` parks a snapshot of
+//! - **Submit.** A Bash call of `eigenform outbox submit <dir>` parks a snapshot of
 //!   `<dir>`: its `outbox.json` names the exact tool calls the session wants to make,
-//!   plus an optional brief for the operator. No binary of that name exists: the hook
-//!   answers by rewriting the command into a `printf` of the receipt.
+//!   plus an optional brief for the operator. The hook rewrites the command into a
+//!   `printf` of the receipt; run anywhere else, the subcommand fails and says why.
 //! - **Gate.** A call that `~/.eigenform/outbound.json` says reaches people (a Slack
 //!   send, a GitHub review) is denied, with instructions to submit an outbox, unless
 //!   it exactly matches an item of an approved outbox whose files haven't changed
@@ -38,7 +38,7 @@ use crate::host::PtyId;
 use crate::AppState;
 
 /// The Bash command that submits an outbox. Intercepted by the hook; never executed.
-pub const SUBMIT: &str = "eigenform-outbox submit";
+pub const SUBMIT: &str = "eigenform outbox submit";
 /// The file in an outbox directory that lists the calls.
 pub const OUTBOX_FILE: &str = "outbox.json";
 const MAX_FILES: usize = 64;
@@ -357,13 +357,44 @@ impl OutboxGate {
         entry
     }
 
-    /// The gate's verdict on a call already known to reach people.
-    pub fn check_gated(&self, token: &str, tool: &str, input: &Value) -> Verdict {
+    /// When the call is an approved, unsent item of this session's outbox: allow it and
+    /// count it sent, or refuse it if the files changed since approval. None otherwise.
+    /// Consulted before the rules, so an approved outbox finishes even when an item's
+    /// call isn't one the rules gate.
+    pub fn take_approved(&self, token: &str, tool: &str, input: &Value) -> Option<Verdict> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pos) = entries.iter().position(|e| e.token == token) else {
+        let pos = entries
+            .iter()
+            .position(|e| e.token == token && e.status == Status::Approved)?;
+        let entry = &mut entries[pos];
+        let i = (0..entry.parsed.items.len())
+            .find(|&i| !entry.sent[i] && entry.parsed.items[i].call.matches(tool, input))?;
+        match snapshot(&entry.dir) {
+            Ok(now) if now == entry.parsed.files => {}
+            _ => {
+                return Some(Verdict::Deny(format!(
+                    "The files in {} changed after the human approved them. Submit the \
+                     outbox again.",
+                    entry.dir.display()
+                )))
+            }
+        }
+        entry.sent[i] = true;
+        if entry.sent.iter().all(|s| *s) {
+            entries.remove(pos);
+        }
+        Some(Verdict::Allow)
+    }
+
+    /// The gate's verdict on a call the rules say reaches people.
+    pub fn check_gated(&self, token: &str, tool: &str, input: &Value) -> Verdict {
+        if let Some(v) = self.take_approved(token, tool, input) {
+            return v;
+        }
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = entries.iter().find(|e| e.token == token) else {
             return Verdict::Deny(needs_outbox());
         };
-        let entry = &mut entries[pos];
         if entry.status == Status::Pending {
             return Verdict::Deny(format!(
                 "\"{}\" is waiting on the human's decision. End your turn now; their \
@@ -371,32 +402,13 @@ impl OutboxGate {
                 entry.parsed.title
             ));
         }
-        let Some(i) = (0..entry.parsed.items.len())
-            .find(|&i| !entry.sent[i] && entry.parsed.items[i].call.matches(tool, input))
-        else {
-            return Verdict::Deny(format!(
-                "This call isn't one of the approved, unsent items of \"{}\". Make the \
-                 approved calls exactly as written in {}, or submit a new outbox for \
-                 anything else.",
-                entry.parsed.title,
-                entry.dir.join(OUTBOX_FILE).display()
-            ));
-        };
-        match snapshot(&entry.dir) {
-            Ok(now) if now == entry.parsed.files => {}
-            _ => {
-                return Verdict::Deny(format!(
-                    "The files in {} changed after the human approved them. Submit the \
-                     outbox again.",
-                    entry.dir.display()
-                ))
-            }
-        }
-        entry.sent[i] = true;
-        if entry.sent.iter().all(|s| *s) {
-            entries.remove(pos);
-        }
-        Verdict::Allow
+        Verdict::Deny(format!(
+            "This call isn't one of the approved, unsent items of \"{}\". Make the \
+             approved calls exactly as written in {}, or submit a new outbox for \
+             anything else.",
+            entry.parsed.title,
+            entry.dir.join(OUTBOX_FILE).display()
+        ))
     }
 
     /// Apply the operator's decision. Answers the message to type into the session, or
@@ -495,10 +507,14 @@ pub fn evaluate(state: &AppState, token: &str, input: &Value) -> Verdict {
     let cwd = input["cwd"].as_str().unwrap_or("");
 
     if tool == "Bash" {
-        if let Some(dir) = tool_input["command"]
-            .as_str()
-            .and_then(|c| submit_dir(c, cwd))
-        {
+        let command = tool_input["command"].as_str().unwrap_or("");
+        if submit_dir(command, cwd).is_none() && command.contains(SUBMIT) {
+            return Verdict::Deny(format!(
+                "Run `{SUBMIT} <absolute directory>` as a command of its own, with nothing \
+                 before or after it."
+            ));
+        }
+        if let Some(dir) = submit_dir(command, cwd) {
             return match parse(&dir) {
                 Err(e) => Verdict::Deny(format!("The outbox wasn't submitted: {e}")),
                 Ok(parsed) => {
@@ -529,6 +545,18 @@ pub fn evaluate(state: &AppState, token: &str, input: &Value) -> Verdict {
                 }
             };
         }
+    }
+
+    if let Some(verdict) = state.outbox.take_approved(token, tool, tool_input) {
+        state.events.record(
+            if verdict == Verdict::Allow {
+                "outbound-allowed"
+            } else {
+                "outbound-held"
+            },
+            json!({ "ptyId": pty.to_string(), "tool": tool }),
+        );
+        return verdict;
     }
 
     let rules = match Rules::load(state.config.outbound_file.as_deref()) {
@@ -836,19 +864,19 @@ mod tests {
     #[test]
     fn submit_dir_parses_only_the_submit_command() {
         assert_eq!(
-            submit_dir("eigenform-outbox submit .outbox", "/w"),
+            submit_dir("eigenform outbox submit .outbox", "/w"),
             Some(PathBuf::from("/w/.outbox"))
         );
         assert_eq!(
-            submit_dir("  eigenform-outbox submit '/a b'", "/w"),
+            submit_dir("  eigenform outbox submit '/a b'", "/w"),
             Some(PathBuf::from("/a b"))
         );
         assert_eq!(
-            submit_dir("eigenform-outbox submit", "/w"),
+            submit_dir("eigenform outbox submit", "/w"),
             Some(PathBuf::from("/w/."))
         );
-        assert_eq!(submit_dir("eigenform-outbox submitted x", "/w"), None);
-        assert_eq!(submit_dir("echo eigenform-outbox submit x", "/w"), None);
+        assert_eq!(submit_dir("eigenform outbox submitted x", "/w"), None);
+        assert_eq!(submit_dir("echo eigenform outbox submit x", "/w"), None);
     }
 
     #[test]
@@ -901,7 +929,7 @@ mod tests {
             matches!(gate.check_gated("tok", tool, &slack), Verdict::Deny(m) if m.contains("waiting"))
         );
         assert!(
-            matches!(gate.check_gated("other", tool, &slack), Verdict::Deny(m) if m.contains("eigenform-outbox submit"))
+            matches!(gate.check_gated("other", tool, &slack), Verdict::Deny(m) if m.contains("eigenform outbox submit"))
         );
 
         let (_, msg) = gate.decide(&id, &Decision::Approve).unwrap();
@@ -928,6 +956,21 @@ mod tests {
             gate.list().is_empty(),
             "all items sent → the outbox is done"
         );
+    }
+
+    #[test]
+    fn take_approved_ignores_pending_and_unknown_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, id) = gate_with(dir.path());
+        let gh = json!({ "command": "gh api repos/acme/app/pulls/12/reviews --input review.json" });
+        assert_eq!(gate.take_approved("tok", "Bash", &gh), None, "pending");
+        gate.decide(&id, &Decision::Approve).unwrap();
+        assert_eq!(
+            gate.take_approved("tok", "Bash", &json!({ "command": "ls" })),
+            None
+        );
+        assert_eq!(gate.take_approved("tok", "Bash", &gh), Some(Verdict::Allow));
+        assert_eq!(gate.take_approved("tok", "Bash", &gh), None, "already sent");
     }
 
     #[test]

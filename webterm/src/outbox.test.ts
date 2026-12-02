@@ -53,3 +53,14 @@ test("readableFile: unescapes a JSON object's strings, leaves other text alone",
   assert.equal(readableFile("r.json", "not json"), "not json");
   assert.equal(readableFile("note.md", '{"x":1}'), '{"x":1}');
 });
+
+test("readableInput: review comments read one per item, without JSON quoting", () => {
+  const text = readableInput({
+    comments: [{ path: "src/a.ts", line: 12, body: "What if id is undefined?" }, { path: "b.ts", line: 3, body: "x" }],
+  });
+  assert.equal(
+    text,
+    "comments:\n  - path: src/a.ts\n    line: 12\n    body: What if id is undefined?\n  - path: b.ts\n    line: 3\n    body: x",
+  );
+  assert.equal(readableInput({ empty: [], none: null }), "empty: []\nnone: null");
+});

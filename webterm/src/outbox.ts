@@ -46,16 +46,34 @@ export function outboxFileUrl(o: Pick<Outbox, "id">, name: string): string {
 }
 
 /**
- * A call input as a person reads it: one `key:` line per field, and string values
- * printed as-is (a message's newlines are newlines, not `\n`). Anything else is JSON.
+ * A call input as a person reads it: one `key:` line per field, string values printed
+ * as-is (a message's newlines are newlines, not `\n`), nested objects indented, and
+ * arrays as `-` items (a review's inline comments read one per item).
  */
 export function readableInput(input: Record<string, unknown>): string {
   return Object.entries(input)
     .map(([k, v]) => {
-      const text = typeof v === "string" ? v : JSON.stringify(v, null, 2);
-      return text.includes("\n") ? `${k}:\n${indent(text)}` : `${k}: ${text}`;
+      const text = readableValue(v);
+      return text.includes("\n") || isBlock(v) ? `${k}:\n${indent(text)}` : `${k}: ${text}`;
     })
     .join("\n");
+}
+
+function isBlock(v: unknown): boolean {
+  return (Array.isArray(v) && v.length > 0) || (isRecord(v) && Object.keys(v).length > 0);
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function readableValue(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (Array.isArray(v) && v.length > 0) {
+    return v.map((item) => `- ${readableValue(item).replace(/\n/g, "\n  ")}`).join("\n");
+  }
+  if (isRecord(v) && Object.keys(v).length > 0) return readableInput(v);
+  return JSON.stringify(v);
 }
 
 /** A JSON file's text with its string values unescaped, else the text unchanged. */
