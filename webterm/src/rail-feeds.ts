@@ -20,7 +20,11 @@ export interface RailFeedsHandle {
 
 export function mountRailFeeds(
   container: HTMLElement,
-  opts: { openOutbox(outbox: Outbox): void },
+  opts: {
+    openOutbox(outbox: Outbox): void;
+    /** A tab for the session an action is starting, opened before the action answers. */
+    startSession(label: string): { settled(error: string | null): void };
+  },
 ): RailFeedsHandle {
   let data: FeedsResponse = { feeds: [] };
   let outboxes: Outbox[] = [];
@@ -49,6 +53,7 @@ export function mountRailFeeds(
     busy = `${key}\0${action}`;
     rowErrors.delete(key);
     render();
+    const launch = row.item.actions[action]?.opens === "session" ? opts.startSession(row.item.title) : null;
     try {
       const res = await fetch("/api/feeds/act", {
         method: "POST",
@@ -62,6 +67,7 @@ export function mountRailFeeds(
     } catch (e) {
       rowErrors.set(key, String(e));
     }
+    launch?.settled(rowErrors.get(key) ?? null);
     busy = null;
     await load();
   }

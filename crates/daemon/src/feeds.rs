@@ -36,6 +36,10 @@ pub struct Action {
     pub label: String,
     pub post: String,
     pub body: Value,
+    /// `"session"` when the action starts or brings forward a session, so the app opens
+    /// its tab on the press rather than when the provider's focus arrives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -170,6 +174,7 @@ pub fn parse_items(doc: &Value) -> Vec<Item> {
                                 label: text(a, "label")?,
                                 post,
                                 body: a.get("body").cloned().unwrap_or_else(|| json!({})),
+                                opens: text(a, "opens").filter(|o| o == "session"),
                             })
                         })
                         .collect()
@@ -367,11 +372,11 @@ mod tests {
             { "id": "1", "kind": "review", "title": "ok",
               "link": "javascript:alert(1)", "at": "yesterday",
               "actions": [
-                { "label": "Go", "post": "/api/x", "body": { "k": 1 } },
+                { "label": "Go", "post": "/api/x", "body": { "k": 1 }, "opens": "session" },
                 { "label": "Escape", "post": "//evil.com/x" },
                 { "label": "Abs", "post": "http://127.0.0.1:1/x" },
                 { "post": "/no-label" },
-                { "label": "Bare", "post": "/api/y" }
+                { "label": "Bare", "post": "/api/y", "opens": "window" }
               ] },
             { "id": "2", "kind": "review" },
             { "kind": "review", "title": "no id" },
@@ -385,5 +390,10 @@ mod tests {
         assert_eq!(i.actions.len(), 2);
         assert_eq!(i.actions[0].body, json!({ "k": 1 }));
         assert_eq!(i.actions[1].body, json!({}));
+        assert_eq!(i.actions[0].opens.as_deref(), Some("session"));
+        assert_eq!(
+            i.actions[1].opens, None,
+            "only \"session\" is a known opens"
+        );
     }
 }

@@ -3,6 +3,8 @@
 
 export interface FeedAction {
   label: string;
+  /** "session" when pressing it starts or brings forward a session: eigenform opens its tab at once. */
+  opens?: "session";
 }
 
 export interface FeedItem {

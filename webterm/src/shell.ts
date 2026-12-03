@@ -128,6 +128,12 @@ interface TabEntry {
   reconnectTimer: number | null;
   /** true when a snooze just reopened this tab and it hasn't been looked at yet. */
   woke: boolean;
+  /**
+   * true for a tab opened the moment a feed action that starts a session is pressed,
+   * before the session exists. The launch's focus event adopts it (see focusSession).
+   * Never saved.
+   */
+  pending: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +209,7 @@ export function mountShell(appEl: HTMLElement): void {
   const railFeeds = el("div", "rail-feeds rail-feeds--empty");
   const railFeedsView = mountRailFeeds(railFeeds, {
     openOutbox: (o) => void openOutbox(o),
+    startSession: (label) => openPendingTab(label),
   });
   const railScroll = el("div", "rail-scroll scroll");
   const railLinks = el("div", "rail-links");
@@ -422,7 +429,7 @@ export function mountShell(appEl: HTMLElement): void {
   function saveTabs() {
     // Strip seedInput: a staged prompt must never survive a reload (it would be
     // re-injected into a resumed pty on boot). It lives only in memory.
-    const descriptors: TabDescriptor[] = tabs.map(({ descriptor }) => {
+    const descriptors: TabDescriptor[] = tabs.filter((t) => !t.pending).map(({ descriptor }) => {
       const { seedInput: _seedInput, ...persisted } = descriptor;
       return persisted;
     });
@@ -973,6 +980,21 @@ export function mountShell(appEl: HTMLElement): void {
       return existing;
     }
 
+    const entry = newTabEntry(tabId, desc);
+    connectEntry(entry, query, desc.ptyId);
+    tabs.push(entry);
+    saveTabs();
+    if (background) {
+      entry.termEl.style.display = "none";
+      renderOverstory();
+      return entry;
+    }
+    activateTab(entry.id);
+    return entry;
+  }
+
+  /** A tab's terminal pane and entry, not yet connected or listed. */
+  function newTabEntry(id: string, descriptor: TabDescriptor): TabEntry {
     const termEl = el("div", "term-pane");
     // xterm opens on an unpadded inner box: FitAddon measures its parent, and
     // .term-pane's padding would otherwise be counted as usable rows.
@@ -984,9 +1006,9 @@ export function mountShell(appEl: HTMLElement): void {
     handle.term.open(fitEl);
     registerSessionLinks(handle.term, sessionRefIndex, (uuid) => void focusSession({ session: uuid }));
 
-    const entry: TabEntry = {
-      id: tabId,
-      descriptor: desc,
+    return {
+      id,
+      descriptor,
       termEl,
       handle,
       ptyHandle: null,
@@ -997,23 +1019,78 @@ export function mountShell(appEl: HTMLElement): void {
       reconnectAttempt: 0,
       reconnectTimer: null,
       woke: false,
+      pending: false,
     };
+  }
 
-    connectEntry(entry, query, desc.ptyId);
+  /** How long a pending tab waits for its session after the action answered ok. */
+  const PENDING_GRACE_MS = 15_000;
+
+  /**
+   * Open a tab now for a session a feed action is about to start, so the press shows
+   * at once even though the provider takes seconds (checkout, fetch) to launch it.
+   * The launch's focus event adopts the tab; `settled` reports the action's answer.
+   */
+  function openPendingTab(label: string): { settled(error: string | null): void } {
+    const entry = newTabEntry(`pending-${Date.now()}`, { label });
+    entry.pending = true;
+    entry.state = "working";
+    entry.handle.term.write(`\x1b[2mStarting ${label}…\x1b[0m\r\n`);
     tabs.push(entry);
-    saveTabs();
-    if (background) {
-      termEl.style.display = "none";
-      renderOverstory();
-      return entry;
-    }
     activateTab(entry.id);
+    const fail = (message: string) => {
+      if (!entry.pending || entry.disposed) return;
+      entry.pending = false;
+      entry.dead = true;
+      entry.state = "exited";
+      entry.descriptor = { ...entry.descriptor, label: `✗ ${label}` };
+      entry.handle.term.write(`\x1b[31m${message}\x1b[0m\r\n`);
+      renderOverstory();
+      if (entry.id === activeTabId) renderTermHeader();
+    };
+    return {
+      settled(error) {
+        if (error) fail(error);
+        else window.setTimeout(() => fail("Started, but no session was brought forward: look for it in the rail."), PENDING_GRACE_MS);
+      },
+    };
+  }
 
-    requestAnimationFrame(() => {
-      try { handle.fit.fit(); } catch { /* ok */ }
-    });
-
-    return entry;
+  /**
+   * Hand the oldest pending tab to the session a focus event names: attach it in place,
+   * or, when another tab already shows that session, close it in favour of that one.
+   * False when no tab is pending.
+   */
+  function adoptPending(target: FocusTarget): boolean {
+    const entry = tabs.find((t) => t.pending && !t.disposed);
+    if (!entry) return false;
+    const shown = tabs.find((t) =>
+      t !== entry && ("pty" in target ? t.descriptor.ptyId === target.pty : t.descriptor.uuid === target.session),
+    );
+    if (shown) {
+      closeTab(entry.id);
+      activateTab(shown.id);
+      return true;
+    }
+    const ptyId = "pty" in target ? target.pty : rosterRowFor(target.session)?.ptyId;
+    entry.pending = false;
+    entry.state = "idle";
+    entry.handle.term.reset();
+    entry.descriptor = {
+      ...entry.descriptor,
+      ...(ptyId ? { ptyId } : {}),
+      ...("session" in target ? { uuid: target.session } : {}),
+    };
+    if (ptyId) {
+      if (activeTabId === entry.id) activeTabId = ptyId;
+      entry.id = ptyId;
+      connectEntry(entry, `?attach=${ptyId}`, ptyId);
+    } else {
+      connectEntry(entry, `?session=${"session" in target ? target.session : ""}`);
+    }
+    saveTabs();
+    activateTab(entry.id);
+    return true;
   }
 
   /**
@@ -1448,10 +1525,21 @@ export function mountShell(appEl: HTMLElement): void {
   }
 
   async function focusSession(target: FocusTarget) {
+    if (adoptPending(target)) {
+      window.focus();
+      void refreshRoster();
+      return;
+    }
     const find = () =>
       "pty" in target ? railView.rows().find((r) => r.ptyId === target.pty) : rosterRowFor(target.session);
     let row = find();
-    if (!row) {
+    if (!row && "pty" in target) {
+      // A pty just launched isn't in the rail yet. /api/pty names it at once; the
+      // forest snapshot (every transcript on the machine) is no help and costs seconds.
+      await refreshRoster();
+      row = find();
+    }
+    if (!row && "session" in target) {
       // The forest stream is closed while the page is hidden, so a session born
       // since then is missing: refetch the snapshot instead of the cached one.
       lastForest = null;
