@@ -607,9 +607,17 @@ pub fn session_digest(jsonl_path: &Path) -> Digest {
 /// is served from the cache without opening the transcript; a grown one parses only the
 /// appended lines. The state survives restarts and is shared with the CLI.
 pub fn cached_digest(state_dir: &Path, session_id: &str, jsonl_path: &Path) -> Digest {
-    let stamp = crate::mtime_millis(jsonl_path);
+    static MEMO: crate::StampMemo<PathBuf, Digest> = crate::StampMemo::new();
     let state_path = state_dir.join(format!("{session_id}.json"));
-    let stored = fs::read_to_string(&state_path)
+    MEMO.get(state_path.clone(), jsonl_path, || {
+        stored_digest(&state_path, jsonl_path)
+    })
+}
+
+/// The digest from `state_path`, brought up to date with `jsonl_path` and written back.
+fn stored_digest(state_path: &Path, jsonl_path: &Path) -> Digest {
+    let stamp = crate::mtime_millis(jsonl_path);
+    let stored = fs::read_to_string(state_path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let fresh = |v: &Value| {
@@ -628,8 +636,10 @@ pub fn cached_digest(state_dir: &Path, session_id: &str, jsonl_path: &Path) -> D
     let s = state.get_or_insert_with(State::default);
     s.advance(jsonl_path);
     if let Some(stamp) = stamp {
-        let _ = fs::create_dir_all(state_dir);
-        write_atomic(&state_path, &s.to_json(stamp).to_string());
+        if let Some(dir) = state_path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        write_atomic(state_path, &s.to_json(stamp).to_string());
     }
     s.digest()
 }

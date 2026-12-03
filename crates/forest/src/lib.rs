@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, Utc};
@@ -503,20 +504,11 @@ pub fn read_claims_with(
 }
 
 /// The `entrypoint` a session transcript was written under (`cli`, `sdk-cli`, …), from
-/// the first rows that carry one. Reads only the head of the file, once: a found value is
-/// memoized per path (it never changes), so the forest's 3s tick doesn't re-read heads.
+/// the first rows that carry one. Reads only the head of the file, and only when the file
+/// changed since the last read, so the forest's 3s tick doesn't re-read heads.
 pub fn session_entrypoint(path: &Path) -> Option<String> {
-    use std::sync::{Mutex, OnceLock};
-    static SEEN: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
-    let seen = SEEN.get_or_init(Default::default);
-    if let Some(hit) = seen.lock().ok().and_then(|m| m.get(path).cloned()) {
-        return Some(hit);
-    }
-    let found = read_entrypoint(path)?;
-    if let Ok(mut m) = seen.lock() {
-        m.insert(path.to_path_buf(), found.clone());
-    }
-    Some(found)
+    static MEMO: StampMemo<PathBuf, Option<String>> = StampMemo::new();
+    MEMO.get(path.to_path_buf(), path, || read_entrypoint(path))
 }
 
 fn read_entrypoint(path: &Path) -> Option<String> {
@@ -545,6 +537,38 @@ pub fn session_complete(path: &Path) -> bool {
 /// a full read — use [`cached_spark`] for the persisted, parse-on-change form.
 pub fn session_spark(jsonl_path: &Path) -> Vec<u32> {
     session_digest(jsonl_path).spark
+}
+
+/// A per-process memo of what a file's content determines, keyed by path and checked
+/// against its (mtime, len): an unchanged transcript costs one `stat`, not a read and a
+/// parse. The forest rescans thousands of transcripts every few seconds, nearly all idle.
+type Stamped<K, T> = HashMap<K, ((i64, u64), T)>;
+
+pub(crate) struct StampMemo<K, T>(OnceLock<Mutex<Stamped<K, T>>>);
+
+impl<K: std::hash::Hash + Eq, T: Clone> StampMemo<K, T> {
+    pub(crate) const fn new() -> Self {
+        StampMemo(OnceLock::new())
+    }
+
+    /// `compute()`, or its remembered answer while `source` is unchanged. The stamp is
+    /// taken first, so a write during `compute` leaves a stale stamp that misses next time.
+    pub(crate) fn get(&self, key: K, source: &Path, compute: impl FnOnce() -> T) -> T {
+        let Some(stamp) = mtime_millis(source) else {
+            return compute();
+        };
+        let map = self.0.get_or_init(Default::default);
+        if let Some((s, v)) = map.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if *s == stamp {
+                return v.clone();
+            }
+        }
+        let v = compute();
+        map.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (stamp, v.clone()));
+        v
+    }
 }
 
 fn mtime_millis(path: &Path) -> Option<(i64, u64)> {
@@ -668,6 +692,7 @@ fn claim_headless(c: Option<&Claim>) -> bool {
         .is_some_and(is_headless)
 }
 
+#[derive(Clone)]
 struct Tail {
     last_timestamp: Option<String>,
     title: Option<String>,
@@ -714,6 +739,13 @@ fn peek_tail(path: &Path) -> Tail {
 /// [`peek_tail`], widening up to [`PROMPT_WINDOW`] when `want_prompt` and the window
 /// holds no prompt from a person.
 fn peek_tail_with(path: &Path, want_prompt: bool) -> Tail {
+    static MEMO: StampMemo<(PathBuf, bool), Tail> = StampMemo::new();
+    MEMO.get((path.to_path_buf(), want_prompt), path, || {
+        read_tail(path, want_prompt)
+    })
+}
+
+fn read_tail(path: &Path, want_prompt: bool) -> Tail {
     let Ok(mut file) = fs::File::open(path) else {
         return Tail::empty();
     };
