@@ -56,7 +56,7 @@ A **feed** is a local HTTP endpoint a provider serves. eigenform reads every con
       "link": "https://github.com/acme/app/pull/12",
       "at": "2026-11-12T15:04:00Z",
       "actions": [
-        { "label": "Start review", "post": "/api/ReviewRequests/me/launch", "body": { "key": "acme/app#12" } },
+        { "label": "Start review", "post": "/api/ReviewRequests/me/launch", "body": { "key": "acme/app#12" }, "opens": "session" },
         { "label": "Dismiss", "post": "/api/ReviewRequests/me/dismiss", "body": { "key": "acme/app#12" } }
       ]
     }
@@ -76,6 +76,7 @@ A **feed** is a local HTTP endpoint a provider serves. eigenform reads every con
 | `actions[].label` | yes | button text |
 | `actions[].post` | yes | an absolute path (`/…`, not `//…`), resolved against the feed URL's origin |
 | `actions[].body` | no | JSON sent as the request body; `{}` when absent |
+| `actions[].opens` | no | `"session"` when the action starts or brings forward a session: eigenform opens a tab on the press, and the provider's next `/api/focus` attaches it. Any other value is ignored |
 
 All text is rendered with `textContent`, never as HTML. An item missing `id`, `kind` or `title` is dropped on its own, so a single bad item doesn't empty the feed. An invalid optional field (a non-http(s) `link`, an `at` that isn't RFC 3339) or an invalid action is dropped from its item, which keeps the rest; action indices count the actions that survived. Unknown fields are ignored, so providers can add fields before eigenform reads them.
 

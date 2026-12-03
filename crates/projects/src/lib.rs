@@ -142,7 +142,27 @@ pub fn merge_candidates(recents: &[PathBuf], subdirs: &[PathBuf]) -> Vec<Candida
     out
 }
 
+/// A project directory's cwd never changes once found, so each is read once per process:
+/// the forest enumerates every project on each rescan.
 fn first_cwd_in_dir(dir: &Path) -> Result<Option<PathBuf>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static FOUND: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let found = FOUND.get_or_init(Default::default);
+    if let Some(cwd) = found.lock().unwrap_or_else(|e| e.into_inner()).get(dir) {
+        return Ok(Some(cwd.clone()));
+    }
+    let cwd = read_first_cwd_in_dir(dir)?;
+    if let Some(c) = &cwd {
+        found
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.to_path_buf(), c.clone());
+    }
+    Ok(cwd)
+}
+
+fn read_first_cwd_in_dir(dir: &Path) -> Result<Option<PathBuf>> {
     let entries = fs::read_dir(dir).map_err(|e| Error::Io {
         path: dir.to_path_buf(),
         source: e,

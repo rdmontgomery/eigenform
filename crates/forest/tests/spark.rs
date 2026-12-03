@@ -55,16 +55,18 @@ fn cached_spark_serves_the_stored_value_when_source_is_unchanged() {
     std::fs::write(&p, turn(100)).unwrap();
     assert_eq!(cached_spark(state.path(), "sid", &p), vec![100]);
 
-    // Tamper the stored spark but keep its source stamp. An unchanged source must serve
+    // Tamper the stored spark but keep its source stamp, in a state dir this process
+    // hasn't read (as the CLI would find the daemon's). An unchanged source must serve
     // the stored value (proving the cache is read, not the JSONL re-parsed).
-    let sp = state.path().join("sid.json");
+    let other = tempfile::tempdir().unwrap();
     let mut doc: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(state.path().join("sid.json")).unwrap())
+            .unwrap();
     doc["spark"] = serde_json::json!([999]);
-    std::fs::write(&sp, doc.to_string()).unwrap();
+    std::fs::write(other.path().join("sid.json"), doc.to_string()).unwrap();
 
     assert_eq!(
-        cached_spark(state.path(), "sid", &p),
+        cached_spark(other.path(), "sid", &p),
         vec![999],
         "served from cache"
     );
