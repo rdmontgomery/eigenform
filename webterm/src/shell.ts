@@ -68,6 +68,7 @@ import { mountPicker } from "./picker.ts";
 import { createAppearance } from "./appearance.ts";
 import { mountRailFeeds } from "./rail-feeds.ts";
 import { mountRailLinks } from "./rail-links.ts";
+import { mountTabCanvas } from "./tab-canvas.ts";
 import { mountRail } from "./rail.ts";
 import { eventStream } from "./event-stream.ts";
 import { focusTarget, isSessionUuid, sessionFromSearch, trackWindowPresence } from "./focus.ts";
@@ -284,7 +285,33 @@ export function mountShell(appEl: HTMLElement): void {
   sortBtn.title = "Sort tabs — by last message sent, or grouped by directory";
   sortBtn.append(icon("sort", 15));
   sortBtn.addEventListener("click", () => openTabOrderMenu(sortBtn, reorderTabsOnce));
-  topbar.append(railBtn, tabSearch.el, sortBtn, overstory, controls);
+  // The overstory as a 2D canvas; the strip is its left-to-right reading (tab-canvas.ts).
+  const tabCanvas = mountTabCanvas({
+    cards: () =>
+      tabs.map((t) => {
+        const item = t.dead ? undefined : forestItemFor(t);
+        const liveness: Liveness = t.dead || t.state === "exited" ? "none" : "eigenform";
+        const activity = ptyActivity(t.state);
+        return {
+          id: t.id,
+          key: t.descriptor.uuid ?? t.id,
+          label: t.descriptor.label,
+          sub: item?.peer ?? tabSubtitle(t.descriptor.cwd, t.descriptor.label),
+          ink: inkVar(t.descriptor.cwd, t.descriptor.label),
+          dot: dotClasses(activity, liveness),
+          dotTitle: dotTitle(activity, liveness),
+          active: t.id === activeTabId,
+        };
+      }),
+    setOrder: (ids) => {
+      applyTabOrder(ids);
+      saveTabs();
+      renderOverstory();
+    },
+    activate: (id) => activateTab(id),
+    onClose: () => activeTab()?.handle.term.focus(),
+  });
+  topbar.append(railBtn, tabSearch.el, sortBtn, tabCanvas.button, overstory, controls);
 
   const termArea = el("div", "term-area");
   const termHeader = el("div", "term-header");
@@ -316,7 +343,7 @@ export function mountShell(appEl: HTMLElement): void {
     onResize: () => fitActive(),
   });
   termHost.append(termStack, artifactDock.resizer, artifactDock.el, dock.resizer, dock.el);
-  termArea.append(termHeader, termHost);
+  termArea.append(termHeader, termHost, tabCanvas.el);
 
   main.append(topbar, termArea);
   const resizer = el("div", "rail-resizer");
@@ -960,6 +987,7 @@ export function mountShell(appEl: HTMLElement): void {
     plusBtn.append(icon("plus", 16));
     plusBtn.addEventListener("click", () => openPicker(plusBtn));
     overstory.append(plusBtn);
+    tabCanvas.refresh();
   }
 
   // ------------------------------------------------------------------
