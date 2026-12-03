@@ -358,6 +358,39 @@ button { font: inherit; color: inherit; }
 }
 .rail-links--empty { display: none; border: 0; }
 
+/* The borders Needs you and Links share with the roster: a grab strip over each
+   (like .rail-resizer). A dragged height sticks via --rail-feeds-h / --rail-links-h;
+   a folded section ignores it. */
+.rail-hsplit {
+  flex: 0 0 5px;
+  margin: -3px 0 -2px;
+  position: relative;
+  z-index: 5;
+  cursor: row-resize;
+  background: transparent;
+  transition: background 0.14s;
+}
+.rail-hsplit:hover,
+.rail-hsplit--dragging {
+  background: color-mix(in oklch, var(--accent) 30%, transparent);
+}
+.rail-feeds--empty + .rail-hsplit--feeds,
+.rail-feeds:has(> .rail-links-header--folded) + .rail-hsplit--feeds,
+.rail-hsplit--links:has(+ .rail-links--empty),
+.rail-hsplit--links:has(+ .rail-links > .rail-links-header--folded) {
+  display: none;
+}
+.rail-feeds:not(:has(> .rail-links-header--folded)) {
+  height: var(--rail-feeds-h, auto);
+  max-height: var(--rail-feeds-h, 40%);
+}
+.rail-links:not(:has(> .rail-links-header--folded)) {
+  height: var(--rail-links-h, auto);
+  max-height: var(--rail-links-h, 46%);
+}
+.rail-feeds-list,
+.rail-links-list { flex: 1 1 auto; }
+
 .rail-links-header {
   display: flex;
   align-items: baseline;

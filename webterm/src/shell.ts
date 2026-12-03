@@ -80,7 +80,7 @@ import { cacheClock, dotClasses, dotTitle, inkVar } from "./status.ts";
 import { icon } from "./icons.ts";
 import { openInspect } from "./inspect.ts";
 import { openClaims } from "./claims.ts";
-import { el } from "./dom.ts";
+import { el, makeDragHandle } from "./dom.ts";
 import { mountTabSearch } from "./tab-search.ts";
 import { fetchPins, setPinned } from "./pins.ts";
 import { sessionLinkRef } from "./focus.ts";
@@ -102,6 +102,7 @@ export type { TabDescriptor, TabReconcileAction };
 
 const LS_KEY = "eigenform:term:tabs:v1";
 const LS_RAIL = "eigenform:term:rail:v1";
+const LS_RAIL_SPLITS = "eigenform:term:rail-splits:v1";
 
 
 // ---------------------------------------------------------------------------
@@ -215,7 +216,11 @@ export function mountShell(appEl: HTMLElement): void {
   const railLinks = el("div", "rail-links");
   const railFoot = el("button", "rail-foot");
   railFoot.addEventListener("click", () => showClaims());
-  rail.append(railBrand, railSearch, railFeeds, railScroll, railLinks, railFoot);
+  const feedsSplit = el("div", "rail-hsplit rail-hsplit--feeds");
+  const linksSplit = el("div", "rail-hsplit rail-hsplit--links");
+  feedsSplit.title = linksSplit.title = "drag to resize · double-click to fit";
+  rail.append(railBrand, railSearch, railFeeds, feedsSplit, railScroll, linksSplit, railLinks, railFoot);
+  mountRailSplits();
 
   // main column
   const main = el("div", "main");
@@ -317,6 +322,53 @@ export function mountShell(appEl: HTMLElement): void {
   const resizer = el("div", "rail-resizer");
   resizer.title = "drag to resize the rail · drag far left to hide";
   appEl.append(rail, resizer, main);
+
+  // ------------------------------------------------------------------
+  // Needs you / Links heights: the borders they share with the roster drag like
+  // the rail's edge. A height is kept per section; double-click goes back to fitting
+  // the content. The roster keeps at least ROSTER_MIN_H.
+  // ------------------------------------------------------------------
+  function mountRailSplits() {
+    const SECTION_MIN_H = 48;
+    const ROSTER_MIN_H = 80;
+    let heights: { feeds?: number; links?: number } = {};
+    try {
+      heights = JSON.parse(localStorage.getItem(LS_RAIL_SPLITS) ?? "{}") as typeof heights;
+    } catch {
+      heights = {};
+    }
+    const apply = () => {
+      for (const k of ["feeds", "links"] as const) {
+        const h = heights[k];
+        if (typeof h === "number") rail.style.setProperty(`--rail-${k}-h`, `${h}px`);
+        else rail.style.removeProperty(`--rail-${k}-h`);
+      }
+    };
+    const save = () => localStorage.setItem(LS_RAIL_SPLITS, JSON.stringify(heights));
+    apply();
+    const wire = (split: HTMLElement, section: HTMLElement, k: "feeds" | "links") => {
+      makeDragHandle(
+        split,
+        "rail-hsplit--dragging",
+        "row-resize",
+        (e) => {
+          const box = section.getBoundingClientRect();
+          const want = k === "feeds" ? e.clientY - box.top : box.bottom - e.clientY;
+          const room = box.height + railScroll.getBoundingClientRect().height - ROSTER_MIN_H;
+          heights[k] = Math.round(Math.max(SECTION_MIN_H, Math.min(want, room)));
+          apply();
+        },
+        save,
+      );
+      split.addEventListener("dblclick", () => {
+        delete heights[k];
+        apply();
+        save();
+      });
+    };
+    wire(feedsSplit, railFeeds, "feeds");
+    wire(linksSplit, railLinks, "links");
+  }
 
   // ------------------------------------------------------------------
   // Rail resize / collapse — woland's splitter pattern: drag sets --rail-w
