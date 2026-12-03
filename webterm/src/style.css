@@ -358,6 +358,39 @@ button { font: inherit; color: inherit; }
 }
 .rail-links--empty { display: none; border: 0; }
 
+/* The borders Needs you and Links share with the roster: a grab strip over each
+   (like .rail-resizer). A dragged height sticks via --rail-feeds-h / --rail-links-h;
+   a folded section ignores it. */
+.rail-hsplit {
+  flex: 0 0 5px;
+  margin: -3px 0 -2px;
+  position: relative;
+  z-index: 5;
+  cursor: row-resize;
+  background: transparent;
+  transition: background 0.14s;
+}
+.rail-hsplit:hover,
+.rail-hsplit--dragging {
+  background: color-mix(in oklch, var(--accent) 30%, transparent);
+}
+.rail-feeds--empty + .rail-hsplit--feeds,
+.rail-feeds:has(> .rail-links-header--folded) + .rail-hsplit--feeds,
+.rail-hsplit--links:has(+ .rail-links--empty),
+.rail-hsplit--links:has(+ .rail-links > .rail-links-header--folded) {
+  display: none;
+}
+.rail-feeds:not(:has(> .rail-links-header--folded)) {
+  height: var(--rail-feeds-h, auto);
+  max-height: var(--rail-feeds-h, 40%);
+}
+.rail-links:not(:has(> .rail-links-header--folded)) {
+  height: var(--rail-links-h, auto);
+  max-height: var(--rail-links-h, 46%);
+}
+.rail-feeds-list,
+.rail-links-list { flex: 1 1 auto; }
+
 .rail-links-header {
   display: flex;
   align-items: baseline;
@@ -1113,6 +1146,7 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .tab-new:hover { color: var(--tx); background: var(--raised); }
 
 .topbar-sort-btn { flex-shrink: 0; margin-left: 2px; }
+.topbar-canvas-btn { flex-shrink: 0; margin-left: 2px; }
 
 .topbar-controls {
   display: flex;
@@ -1460,6 +1494,7 @@ a.rail-feed-title:hover { text-decoration: underline; }
 
 /* ── Terminal area (the manuscript page) ────────────────────────────────── */
 .term-area {
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -3146,3 +3181,107 @@ a.sg-node:hover { background: var(--raised-2); border-color: var(--line); }
   padding-top: 1px;
   pointer-events: none;
 }
+
+/* ── Tab canvas — the overstory in 2D; the strip reads it left → right ───── */
+.tab-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+  background-color: var(--surface);
+  background-image: radial-gradient(circle, color-mix(in oklch, var(--tx-3) 45%, transparent) 1px, transparent 1.2px);
+}
+.tab-canvas[hidden] { display: none; }
+.tab-canvas--panning { cursor: grabbing; }
+.tab-canvas-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+.tab-canvas-card {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 8px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--tab-ink, var(--accent));
+  border-radius: 7px;
+  color: var(--tx-2);
+  font-size: 12.5px;
+  cursor: grab;
+  user-select: none;
+  box-shadow: 0 1px 2px color-mix(in oklch, black 18%, transparent);
+}
+.tab-canvas-card:hover { background: var(--raised-2); color: var(--tx); }
+.tab-canvas--dragging .tab-canvas-card { cursor: grabbing; transition: none; }
+.tab-canvas-card--active { color: var(--tx); border-color: color-mix(in oklch, var(--tab-ink, var(--accent)) 55%, var(--line)); }
+.tab-canvas-card--selected {
+  outline: 2px solid color-mix(in oklch, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+  z-index: 1;
+}
+.tab-canvas-n {
+  flex-shrink: 0;
+  min-width: 16px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tx-3);
+  text-align: right;
+}
+.tab-canvas-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.tab-canvas-label,
+.tab-canvas-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-canvas-sub { font-size: 10.5px; color: var(--tab-ink, var(--tx-3)); }
+.tab-canvas-marquee {
+  position: absolute;
+  border: 1px solid color-mix(in oklch, var(--accent) 70%, transparent);
+  background: color-mix(in oklch, var(--accent) 12%, transparent);
+  pointer-events: none;
+}
+.tab-canvas-marquee[hidden] { display: none; }
+.tab-canvas-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.tab-canvas-bar > * { pointer-events: auto; }
+.tab-canvas-hint {
+  flex: 1;
+  font-size: 11px;
+  color: var(--tx-3);
+  pointer-events: none;
+}
+.tab-canvas-btn {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  color: var(--tx-2);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tab-canvas-btn:hover { color: var(--tx); background: var(--raised-2); }
+.tab-canvas-close { background: var(--raised); border: 1px solid var(--line); }

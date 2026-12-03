@@ -51,6 +51,8 @@ const PATHS: Record<string, string> = {
   window: '<path d="M4 5h16v14H4z"/><path d="M4 9h16"/><path d="M7 7h.01M9.5 7h.01"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5H5V6h5"/>',
+  // tab canvas: cards scattered on a plane
+  canvas: '<path d="M3 4h8v6H3zM14 7h7v6h-7zM6 14h8v6H6z"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1 0 1.7-.8 1.7-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.1 0-.9.8-1.7 1.7-1.7H17a4 4 0 0 0 4-4c0-4.4-4-8.3-9-8.3z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16.5" cy="10.5" r="1"/>',
 };
 

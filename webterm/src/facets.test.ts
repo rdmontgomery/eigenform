@@ -96,3 +96,15 @@ test("standards and encodings shaped like keys stay plain words", () => {
   assert.deepEqual(parseQuery("utf-8 sha-256 iso-8601 x-1").words, ["utf-8", "sha-256", "iso-8601", "x-1"]);
   assert.deepEqual(parseQuery("ticket:x-y").words, ["ticket:x-y"]);
 });
+
+test("a plain word finds what the session worked on without a facet prefix", () => {
+  const w = (word: string) => wordMatches(word, "some title", APP);
+  assert.equal(w("57"), true, "PR number");
+  assert.equal(w("3"), true, "issue number");
+  assert.equal(w("5"), false, "numbers match whole, not as a substring");
+  assert.equal(w("9"), false, "a mentioned PR still needs ~");
+  assert.equal(w("app"), true, "repo");
+  assert.equal(w("login"), true, "branch");
+  assert.equal(w("lib"), false, "a mentioned repo still needs ~");
+  assert.equal(wordMatches("57", "some title", undefined), false);
+});

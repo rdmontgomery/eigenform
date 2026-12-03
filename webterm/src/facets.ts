@@ -11,7 +11,9 @@
  *   ABC-123   ticket:abc-123   ticket:abc        a Jira issue it worked on, or any in a project
  *
  * A plain word also finds a session by its peer name (a substring of it) or its uuid
- * (a prefix of at least 4 characters, so `cafe` can't match every sixteenth session).
+ * (a prefix of at least 4 characters, so `cafe` can't match every sixteenth session),
+ * and by what it worked on: `103` is its PR or issue #103, `app` its repo, `login` its
+ * branch. The prefixes below only narrow that down.
  *
  * A bare `ABC-123` is still a plain word (a pty id like `pty-7` has the same shape):
  * it matches the title and dir as before, or a Jira issue the session worked on.
@@ -101,11 +103,24 @@ function isTicket(word: string): boolean {
   return m !== null && !NOT_PROJECTS.has(m[1]!);
 }
 
-/** Does a plain word match? It is in the item's text (lowercased), or it is a Jira key
- *  the session worked on. */
+/** Does a plain word match? It is in the item's text (lowercased), or it names something
+ *  the session worked on without needing a facet prefix: a bare number is a PR or issue
+ *  number (`103` finds `pr:me/app#103`, not `#1030`), anything else a substring of a
+ *  repo, branch or Jira key it worked on. */
 export function wordMatches(word: string, hay: string, facets: Facets | undefined): boolean {
   if (hay.includes(word)) return true;
-  return isTicket(word) && (facets?.work.some((f) => f.toLowerCase() === `ticket:${word}`) ?? false);
+  if (!facets) return false;
+  if (/^\d+$/.test(word)) {
+    const num = Number(word);
+    return facets.work.some((f) => /^(pr|issue|ref):/.test(f) && Number(f.slice(f.lastIndexOf("#") + 1)) === num);
+  }
+  return facets.work.some((f) => {
+    const i = f.indexOf(":");
+    const kind = f.slice(0, i);
+    const value = f.slice(i + 1).toLowerCase();
+    if (kind === "ticket") return isTicket(value) && value.includes(word);
+    return (kind === "repo" || kind === "branch") && value.includes(word);
+  });
 }
 
 /** Shortest plain word that is tried as a uuid prefix. */
@@ -159,6 +174,7 @@ export function matchesFacets(terms: readonly FacetTerm[], facets: Facets | unde
 
 /** Tooltip for both search boxes. */
 export const FACET_HELP =
-  "Words match the title and dir, the peer name, or the start of the session id.\n" +
+  "Words match the title and dir, the peer name, the start of the session id, or what the session\n" +
+  "worked on: 103 finds its PR or issue #103, app its repo, login its branch.\n" +
   "pr:56 · pr:app#56 · issue:12 · #56 · repo:app · branch:feat · ABC-123 · ticket:abc — sessions that worked on it\n" +
   "~pr:56 · ~repo:app · ~ABC-123 — …or only mentioned it";
