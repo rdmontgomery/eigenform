@@ -1148,6 +1148,33 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .topbar-sort-btn { flex-shrink: 0; margin-left: 2px; }
 .topbar-canvas-btn { flex-shrink: 0; margin-left: 2px; }
 
+/* Tabs wrapped into rows (sort menu → Wrap into rows): the bar grows a row at a time
+   once the tabs no longer fit, up to four rows before the rows scroll. The buttons
+   around the strip stay on the first row. */
+.topbar--rows {
+  --tab-row-h: 36px;
+  height: auto;
+  min-height: var(--topbar-h);
+  align-items: flex-start;
+}
+.topbar--rows > .tab-search,
+.topbar--rows > .topbar-controls { height: var(--topbar-h); }
+.topbar--rows > .icon-btn {
+  align-self: flex-start;
+  margin-top: calc((var(--topbar-h) - 28px) / 2);
+}
+.topbar--rows .overstory {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: calc(var(--tab-row-h) * 4);
+}
+.topbar--rows .tab,
+.topbar--rows .tab-new { height: var(--tab-row-h); }
+.topbar--rows .tab { border-bottom: 1px solid var(--line); }
+.tab-order-layout-head { margin-top: 6px; }
+
 .topbar-controls {
   display: flex;
   align-items: center;
