@@ -175,6 +175,37 @@ async fn an_idle_running_session_gets_the_message_now() {
 }
 
 #[tokio::test]
+async fn a_turn_ended_with_esc_counts_as_over() {
+    let f = start().await;
+    assert_eq!(send(&f.base, UUID, "first").await.0, 201);
+    let token = hook_token(&recorded_args(f.work.path()).await);
+    // An Esc fires no `Stop`; the transcript's last user entry is the interrupt marker.
+    let transcript = f.work.path().join("t.jsonl");
+    std::fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"message\":{\"content\":\"[Request interrupted by user]\"}}\n",
+    )
+    .unwrap();
+    let body = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit",
+        "transcript_path": transcript,
+    })
+    .to_string();
+    let (status, _) =
+        helpers::http_post(&f.base, &format!("/api/hooks/turn/{token}"), &[JSON], &body).await;
+    assert_eq!(status, 200);
+
+    let (status, body) = send(&f.base, UUID, "after esc").await;
+    assert_eq!(
+        (status, body["delivered"].clone()),
+        (202, serde_json::json!(true))
+    );
+    assert!(typed(f.work.path(), "after esc")
+        .await
+        .contains("after esc"));
+}
+
+#[tokio::test]
 async fn refuses_what_it_cannot_send() {
     let f = start().await;
     let unknown = "5e55a0e1-0000-4000-8000-0000000000ff";

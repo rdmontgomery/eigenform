@@ -528,7 +528,8 @@ fn queue_message(state: &AppState, live: &host::LivePty, prompt: &str) -> Respon
     // A typed newline would submit half the message.
     let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     state.outbox.queue_wake(&token, line);
-    let idle = state.turns.state_of(live.id).is_some_and(|s| !s.turn_open);
+    // `turn_open` counts an Esc'd turn as over: an interrupt fires no `Stop` to deliver on.
+    let idle = state.turns.turn_open(live.id, true) == Some(false);
     if idle {
         crate::outbox::deliver_wakes(state, &token);
     }
