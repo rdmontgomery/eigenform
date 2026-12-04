@@ -80,6 +80,20 @@ before(async () => {
     if (url.origin !== ORIGIN) return route.abort();
     const file = files[url.pathname];
     if (file) return route.fulfill({ body: file.body, contentType: file.type });
+    if (url.pathname === "/api/tabs/suggest") {
+      const req = route.request().postDataJSON() as { tabs: { id: string; title: string }[]; guidance: string };
+      suggestRequests.push(req);
+      const ids = (t: string) => req.tabs.filter((x) => x.title === t).map((x) => x.id);
+      return route.fulfill({
+        json: {
+          groups: [
+            { name: "app work", why: "the guidance put app first", ids: [...ids("gamma"), ...ids("alpha")] },
+            { name: "everything else", ids: [...ids("epsilon"), ...ids("beta"), ...ids("delta")] },
+          ],
+          note: "app first, as asked",
+        },
+      });
+    }
     if (url.pathname in json) return route.fulfill({ json: json[url.pathname] });
     return route.fulfill({ status: 404, body: "" });
   });
@@ -100,6 +114,8 @@ after(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
+
+const suggestRequests: { tabs: { id: string; title: string; cwd?: string }[]; guidance: string }[] = [];
 
 const order = () =>
   page.$$eval(".tab .tab-label", (labels) => labels.map((l) => l.textContent));
@@ -199,4 +215,27 @@ test("the canvas layout survives a reload", async () => {
     cs.map((c) => [c.querySelector(".tab-canvas-label")!.textContent, parseFloat((c as HTMLElement).style.left)] as const),
   );
   assert.deepEqual([...xs].sort((a, b) => a[1] - b[1]).map(([l]) => l), await order());
+});
+
+test("Suggest groups asks with your guidance, lays out labelled columns, and undoes", async () => {
+  const before = await order();
+  if (await page.isHidden(".tab-canvas")) await page.click(".topbar-canvas-btn");
+  await page.click(".tab-canvas-suggest");
+  await page.fill(".tab-canvas-ask-input", "focus on app today");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".tab-canvas-head");
+  const req = suggestRequests.at(-1)!;
+  assert.equal(req.guidance, "focus on app today");
+  assert.equal(req.tabs.length, 5);
+  assert.ok(req.tabs.every((t) => t.id && t.title && t.cwd));
+  assert.deepEqual(await order(), ["gamma", "alpha", "epsilon", "beta", "delta"]);
+  assert.deepEqual(await page.$$eval(".tab-canvas-head", (hs) => hs.map((h) => h.textContent)), [
+    "app work",
+    "everything else",
+  ]);
+  assert.equal(await page.textContent(".tab-canvas-ask-status"), "app first, as asked");
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/canvas-suggested.png` });
+  await page.click(".tab-canvas-ask button:has-text('Undo')");
+  assert.deepEqual(await order(), before);
+  assert.equal(await page.locator(".tab-canvas-head").count(), 0);
 });

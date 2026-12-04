@@ -1,7 +1,7 @@
 // Tests for canvas-layout.ts: the tab canvas's projection onto the overstory.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { projectOrder, reconcilePositions, STEP_X, STEP_Y, type Pt } from "./canvas-layout.ts";
+import { columnLayout, projectOrder, reconcilePositions, STEP_X, STEP_Y, type Pt } from "./canvas-layout.ts";
 
 const keysOf = (pos: Record<string, Pt>) => Object.keys(pos);
 
@@ -59,4 +59,12 @@ test("the projection always equals the order, whatever the saved layout", () => 
     const out = reconcilePositions(order, saved);
     assert.deepEqual(projectOrder(order, out), order, JSON.stringify({ saved, order }));
   }
+});
+
+test("suggested groups become columns the strip reads group by group", () => {
+  const groups = [["a", "b"], ["c"], ["d", "e", "f"]];
+  const { pos, heads } = columnLayout(groups);
+  assert.deepEqual(projectOrder(Object.keys(pos), pos), groups.flat());
+  assert.equal(heads.length, 3);
+  assert.ok(heads[1]!.x > pos.b!.x && heads[1]!.x === pos.c!.x);
 });

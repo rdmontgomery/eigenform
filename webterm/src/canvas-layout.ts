@@ -125,3 +125,27 @@ export function bounds(pos: Readonly<Record<string, Pt>>): { x0: number; y0: num
     y1: Math.max(...pts.map((p) => p.y + CARD_H)),
   };
 }
+
+/** Gap between suggested groups, beyond the usual card spacing. */
+export const GROUP_GAP = 56;
+
+/**
+ * Lay groups out as columns, left to right, each group's keys top to bottom, so the
+ * projection reads group by group. Returns the positions and where each column's
+ * heading goes.
+ */
+export function columnLayout(groups: readonly (readonly string[])[]): {
+  pos: Record<string, Pt>;
+  heads: Pt[];
+} {
+  const pos: Record<string, Pt> = {};
+  const heads: Pt[] = [];
+  groups.forEach((keys, g) => {
+    const x = g * (STEP_X + GROUP_GAP);
+    heads.push({ x, y: -34 });
+    keys.forEach((k, i) => {
+      pos[k] = { x, y: i * STEP_Y };
+    });
+  });
+  return { pos, heads };
+}

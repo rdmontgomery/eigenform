@@ -3285,3 +3285,58 @@ a.sg-node:hover { background: var(--raised-2); border-color: var(--line); }
 }
 .tab-canvas-btn:hover { color: var(--tx); background: var(--raised-2); }
 .tab-canvas-close { background: var(--raised); border: 1px solid var(--line); }
+.tab-canvas-btn--suggest { color: var(--tx); border-color: color-mix(in oklch, var(--accent) 45%, var(--line)); }
+.tab-canvas-btn--on { background: var(--raised-2); }
+.tab-canvas-btn:disabled { opacity: 0.55; cursor: progress; }
+.tab-canvas-btn[hidden] { display: none; }
+.tab-canvas-head {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0 2px 4px;
+  border-bottom: 1px solid color-mix(in oklch, var(--accent) 40%, var(--line));
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--tx-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  user-select: none;
+}
+.tab-canvas-ask {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px color-mix(in oklch, black 22%, transparent);
+  cursor: auto;
+}
+.tab-canvas-ask[hidden] { display: none; }
+.tab-canvas-ask-row { display: flex; align-items: center; gap: 6px; }
+.tab-canvas-ask-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--tx);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+}
+.tab-canvas-ask-input:focus { border-color: color-mix(in oklch, var(--accent) 50%, var(--line)); }
+.tab-canvas-ask-status { flex: 1; min-height: 1em; font-size: 11.5px; color: var(--tx-3); }
+.tab-canvas-ask-status:empty + .tab-canvas-btn[hidden] { display: none; }
+.tab-canvas-ask-status--busy { color: var(--tx-2); }
+.tab-canvas-ask-status--busy::before { content: "◌ "; display: inline-block; animation: tab-canvas-spin 1.2s linear infinite; }
+.tab-canvas-ask-status--error { color: var(--st-error); }
+@keyframes tab-canvas-spin { to { transform: rotate(360deg); } }

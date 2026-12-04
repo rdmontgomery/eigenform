@@ -8,8 +8,11 @@
  *   ⇧-click / ⇧-drag empty add to the selection / box-select
  *   drag empty space       pan · wheel pans · ⌘/Ctrl+wheel or pinch zooms
  *   double-click a card    open that tab · Esc closes the canvas
+ *   Suggest groups         a headless Claude groups the tabs into labelled columns,
+ *                          steered by whatever you type (daemon: suggest.rs)
  *
- * Positions persist per session (its uuid, else the tab id), along with the view.
+ * Positions persist per session (its uuid, else the tab id), along with the view and
+ * the group headings.
  */
 
 import { el } from "./dom.ts";
@@ -18,6 +21,7 @@ import {
   bounds,
   CARD_H,
   CARD_W,
+  columnLayout,
   projectOrder,
   reconcilePositions,
   type Pt,
@@ -55,15 +59,43 @@ export interface TabCanvas {
   refresh(): void;
 }
 
+/** What the grouper is told about one tab (`POST /api/tabs/suggest`). */
+export interface SuggestTab {
+  id: string;
+  title: string;
+  cwd?: string;
+  uuid?: string;
+  state?: string;
+  lastPrompt?: string;
+  facets?: string[];
+  kind?: string;
+}
+
+/** A group heading on the canvas: plain text at a point, from a suggestion. */
+interface Heading extends Pt {
+  text: string;
+  why?: string;
+}
+
+interface Suggestion {
+  groups: { name: string; why?: string; ids: string[] }[];
+  note: string;
+}
+
 interface Saved {
   pos: Record<string, Pt>;
   view?: { tx: number; ty: number; k: number };
+  heads?: Heading[];
 }
 
 function load(): Saved {
   try {
     const v = JSON.parse(localStorage.getItem(LS_CANVAS) ?? "{}") as Partial<Saved>;
-    return { pos: v.pos && typeof v.pos === "object" ? v.pos : {}, view: v.view };
+    return {
+      pos: v.pos && typeof v.pos === "object" ? v.pos : {},
+      view: v.view,
+      heads: Array.isArray(v.heads) ? v.heads : [],
+    };
   } catch {
     return { pos: {} };
   }
@@ -78,11 +110,14 @@ export function mountTabCanvas(deps: {
   activate: (id: string) => void;
   /** Canvas closed: hand focus back. */
   onClose: () => void;
+  /** The open tabs as the grouper should see them, in strip order. */
+  describe: () => SuggestTab[];
 }): TabCanvas {
   const saved = load();
   /** Positions by key; keys not open now are kept, so a reopened session returns home. */
   const pos: Record<string, Pt> = saved.pos;
   let view = saved.view ?? { tx: 40, ty: 40, k: 1 };
+  let heads: Heading[] = saved.heads ?? [];
   let isOpen = false;
   let fitted = !!saved.view;
   const selected = new Set<string>(); // keys
@@ -105,8 +140,32 @@ export function mountTabCanvas(deps: {
   const closeBtn = el("button", "icon-btn tab-canvas-close");
   closeBtn.title = "Close canvas (Esc)";
   closeBtn.append(icon("x", 14));
-  bar.append(hint, fitBtn, rowBtn, closeBtn);
-  root.append(world, marquee, bar);
+  const suggestBtn = el("button", "tab-canvas-btn tab-canvas-btn--suggest tab-canvas-suggest");
+  suggestBtn.textContent = "Suggest groups";
+  suggestBtn.title = "Ask Claude to group the tabs; type to steer it";
+  bar.append(hint, suggestBtn, fitBtn, rowBtn, closeBtn);
+
+  // The guidance box: what to tell the grouper, its progress, and the undo.
+  const ask = el("form", "tab-canvas-ask");
+  ask.hidden = true;
+  const askInput = el("input", "tab-canvas-ask-input");
+  askInput.placeholder =
+    "Steer it (optional): focus on app today, then the rest by how many dirs they share…";
+  askInput.spellcheck = false;
+  const askGo = el("button", "tab-canvas-btn tab-canvas-btn--suggest");
+  askGo.type = "submit";
+  askGo.textContent = "Group";
+  const askStatus = el("div", "tab-canvas-ask-status");
+  const undoBtn = el("button", "tab-canvas-btn");
+  undoBtn.type = "button";
+  undoBtn.textContent = "Undo";
+  undoBtn.hidden = true;
+  const askRow = el("div", "tab-canvas-ask-row");
+  askRow.append(askInput, askGo);
+  const statusRow = el("div", "tab-canvas-ask-row");
+  statusRow.append(askStatus, undoBtn);
+  ask.append(askRow, statusRow);
+  root.append(world, marquee, ask, bar);
 
   const button = el("button", "icon-btn topbar-canvas-btn");
   button.title = "Tab canvas — arrange tabs in 2D; the strip follows left → right";
@@ -118,7 +177,7 @@ export function mountTabCanvas(deps: {
 
   function save() {
     try {
-      localStorage.setItem(LS_CANVAS, JSON.stringify({ pos, view }));
+      localStorage.setItem(LS_CANVAS, JSON.stringify({ pos, view, heads }));
     } catch {
       // A layout that doesn't persist is no loss.
     }
@@ -171,6 +230,15 @@ export function mountTabCanvas(deps: {
   function render() {
     world.replaceChildren();
     cardEls.clear();
+    for (const h of heads) {
+      const head = el("div", "tab-canvas-head");
+      head.textContent = h.text;
+      if (h.why) head.title = h.why;
+      head.style.left = `${h.x}px`;
+      head.style.top = `${h.y}px`;
+      head.style.width = `${CARD_W}px`;
+      world.append(head);
+    }
     cards.forEach((c, i) => {
       const p = pos[c.key]!;
       const card = el("div", "tab-canvas-card");
@@ -388,12 +456,99 @@ export function mountTabCanvas(deps: {
 
   fitBtn.addEventListener("click", fit);
   rowBtn.addEventListener("click", () => {
+    heads = [];
     for (const c of cards) delete pos[c.key];
     reconcile();
     render();
     fit();
   });
   closeBtn.addEventListener("click", () => close());
+
+  // ── Suggest groups ───────────────────────────────────────────────────────
+  let asking = false;
+  let undo: { pos: Record<string, Pt>; heads: Heading[]; order: string[] } | null = null;
+
+  function setStatus(text: string, kind: "" | "busy" | "error" = "") {
+    askStatus.textContent = text;
+    askStatus.className = `tab-canvas-ask-status${kind ? ` tab-canvas-ask-status--${kind}` : ""}`;
+  }
+
+  function toggleAsk(show: boolean) {
+    ask.hidden = !show;
+    suggestBtn.classList.toggle("tab-canvas-btn--on", show);
+    if (show) askInput.focus();
+    else root.focus({ preventScroll: true });
+  }
+
+  suggestBtn.addEventListener("click", () => toggleAsk(ask.hidden === true));
+  // Typing belongs to the box: keep Esc and ⌘A off the canvas's shortcuts.
+  askInput.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") toggleAsk(false);
+  });
+
+  /** Lay the suggestion out as columns; false when none of its tabs is open any more. */
+  function apply(s: Suggestion): boolean {
+    const where = new Map(cards.map((c) => [c.id, c.key] as const));
+    const groups = s.groups
+      .map((g) => ({ ...g, members: g.ids.flatMap((id) => where.get(id) ?? []) }))
+      .filter((g) => g.members.length > 0);
+    if (groups.length === 0) return false;
+    undo = { pos: { ...pos }, heads, order: cards.map((c) => c.id) };
+    const layout = columnLayout(groups.map((g) => g.members));
+    Object.assign(pos, layout.pos);
+    heads = groups.map((g, i) => ({ ...layout.heads[i]!, text: g.name, ...(g.why ? { why: g.why } : {}) }));
+    selected.clear();
+    save();
+    pushOrder();
+    reconcile();
+    render();
+    fit();
+    return true;
+  }
+
+  ask.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (asking) return;
+    const tabs = deps.describe();
+    if (tabs.length === 0) return;
+    asking = true;
+    askGo.disabled = true;
+    undoBtn.hidden = true;
+    setStatus(`Asking Claude to group ${tabs.length} tabs…`, "busy");
+    void fetch("/api/tabs/suggest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tabs, guidance: askInput.value.trim() }),
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Suggestion & { error?: string };
+        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+        if (!isOpen) open();
+        if (!apply(body)) throw new Error("the tabs changed while Claude was thinking; try again");
+        setStatus(body.note || `${body.groups.length} groups; the tabs follow them left to right.`);
+        undoBtn.hidden = false;
+      })
+      .catch((err: unknown) => setStatus(err instanceof Error ? err.message : String(err), "error"))
+      .finally(() => {
+        asking = false;
+        askGo.disabled = false;
+      });
+  });
+
+  undoBtn.addEventListener("click", () => {
+    if (!undo) return;
+    for (const k of Object.keys(pos)) delete pos[k];
+    Object.assign(pos, undo.pos);
+    heads = undo.heads;
+    deps.setOrder(undo.order);
+    undo = null;
+    undoBtn.hidden = true;
+    setStatus("Put back the way it was.");
+    save();
+    reconcile();
+    render();
+  });
 
   function open() {
     if (isOpen) return;

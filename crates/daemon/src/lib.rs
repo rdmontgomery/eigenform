@@ -59,6 +59,7 @@ pub mod plan_gate;
 mod pty;
 mod session;
 pub mod snooze;
+pub mod suggest;
 pub mod themes;
 pub mod turns;
 mod watch;
@@ -144,6 +145,9 @@ pub struct Config {
     /// `~/.eigenform/outbound.json`: which tool calls reach people and so wait for an
     /// approved outbox ([`outbox`]). None or absent = nothing is gated.
     pub outbound_file: Option<PathBuf>,
+    /// How to run the headless Claude that suggests tab groupings (`suggest`). None =
+    /// `POST /api/tabs/suggest` answers 503.
+    pub suggest: Option<suggest::SuggestConfig>,
 }
 
 /// Shared router state: pure [`Config`] plus the runtime [`host::SessionHost`]. `Config`
@@ -269,6 +273,7 @@ pub fn app(config: Config) -> Router {
         .route("/api/events", get(events::events_route))
         .route("/api/events/stream", get(events::events_stream_route))
         .route("/api/focus", post(focus::focus_route))
+        .route("/api/tabs/suggest", post(suggest::suggest_route))
         .route("/api/feeds", get(feeds::feeds_route))
         .route("/api/feeds/act", post(feeds::feeds_act_route))
         .route("/api/watch/{uuid}", get(watch::watch_route));
