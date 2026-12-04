@@ -195,6 +195,7 @@ pub fn app(config: Config) -> Router {
         )
         .route("/api/session/{uuid}/json", get(session::session_json_route))
         .route("/api/session/{uuid}/fork", post(session::fork_route))
+        .route("/api/session/{uuid}/send", post(pty::session_send_route))
         .route(
             "/api/session/{uuid}/artifacts",
             get(artifacts::artifacts_route),
