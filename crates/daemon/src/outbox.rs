@@ -640,11 +640,8 @@ pub(crate) async fn outbound_hook_route(
 /// ends (`turns::turn_hook_route` calls [`deliver_wakes`] on `Stop`).
 fn wake(state: &AppState, entry: &Entry, message: String) {
     state.outbox.queue_wake(&entry.token, message);
-    let idle = state
-        .turns
-        .state_of(entry.pty)
-        .is_some_and(|s| !s.turn_open);
-    if idle {
+    // `turn_open` counts an Esc'd turn as over: an interrupt fires no `Stop` to deliver on.
+    if state.turns.turn_open(entry.pty, true) == Some(false) {
         deliver_wakes(state, &entry.token);
     }
 }
