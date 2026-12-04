@@ -743,6 +743,10 @@ fn daemon(
                 .context("could not determine home directory")?
                 .join(".eigenform/outbound.json"),
         ),
+        suggest: Some(eigenform_daemon::suggest::SuggestConfig::new(
+            "claude",
+            home_dir().map(|h| h.join(".eigenform/skills/group-tabs.md")),
+        )),
     };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let url = format!("http://{addr}");

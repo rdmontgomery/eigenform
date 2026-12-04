@@ -310,6 +310,21 @@ export function mountShell(appEl: HTMLElement): void {
     },
     activate: (id) => activateTab(id),
     onClose: () => activeTab()?.handle.term.focus(),
+    describe: () =>
+      tabs.map((t) => {
+        const item = forestItemFor(t);
+        const ago = item?.lastPromptAt ? relativeRecency(item.lastPromptAt, Date.now()) : "";
+        return {
+          id: t.id,
+          title: t.descriptor.label,
+          cwd: t.descriptor.cwd,
+          uuid: t.descriptor.uuid,
+          state: t.dead || t.state === "exited" ? "exited" : ptyActivity(t.state),
+          lastPrompt: ago ? (ago === "just now" ? ago : `${ago} ago`) : undefined,
+          facets: item?.facets?.work,
+          kind: t.descriptor.kind,
+        };
+      }),
   });
   topbar.append(railBtn, tabSearch.el, sortBtn, tabCanvas.button, overstory, controls);
 
