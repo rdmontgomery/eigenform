@@ -415,6 +415,134 @@ pub(crate) async fn pty_create_route(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct SendBody {
+    prompt: String,
+}
+
+/// `POST /api/session/{uuid}/send` — give a claude session a message, whether or not it
+/// is running. Body `{"prompt": "<text>"}` with `content-type: application/json`.
+///
+/// - 202 `{"id", "delivered"}`: a live pty runs the session. The message is typed when its
+///   turn is over: now if it already is (`delivered: true`), else on its next `Stop`, the
+///   same path an outbox decision takes. Typing mid-turn could answer a permission prompt.
+/// - 201 `{"id", "cwd"}`: nothing ran it, so `claude --resume <uuid> -- <prompt>` started
+///   in the session's cwd.
+/// - 400 bad body or not a full session uuid, 403 non-local Origin, 415 not JSON
+/// - 404 no claude session by that uuid; 409 its cwd is gone, or its live pty has no turn
+///   hooks, so nothing can tell when its turn ends; 500 spawn failed; 503 no `projects_dir`
+pub(crate) async fn session_send_route(
+    AxumPath(uuid): AxumPath<String>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !origin_is_local(&headers) {
+        return (StatusCode::FORBIDDEN, "local requests only").into_response();
+    }
+    let json_ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/json"));
+    if !json_ct {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "send content-type: application/json",
+        )
+            .into_response();
+    }
+    let prompt = match serde_json::from_slice::<SendBody>(&body) {
+        Ok(b) if !b.prompt.trim().is_empty() => b.prompt,
+        _ => return (StatusCode::BAD_REQUEST, "need {\"prompt\": \"<text>\"}").into_response(),
+    };
+    let Some(uuid) = session_uuid(&uuid) else {
+        return (StatusCode::BAD_REQUEST, "not a session uuid").into_response();
+    };
+    if state.config.projects_dir.is_none() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no projects_dir configured: can't find a claude session",
+        )
+            .into_response();
+    }
+    if let Some(sessions_dir) = &state.config.sessions_dir {
+        state.host.reconcile(sessions_dir);
+    }
+    if let Some(live) = state.host.running_session(&uuid) {
+        return queue_message(&state, &live, &prompt);
+    }
+
+    let query = PtyQuery {
+        attach: None,
+        session: Some(uuid.clone()),
+        new: None,
+        term: None,
+        create: 0,
+    };
+    let mut command = pty_command(&state.config, &query);
+    if command.program != "claude" || command.resumes.as_deref() != Some(uuid.as_str()) {
+        return (StatusCode::NOT_FOUND, "no claude session by that uuid").into_response();
+    }
+    if resume_cwd_missing(&command) {
+        return (
+            StatusCode::CONFLICT,
+            "session's project directory no longer exists",
+        )
+            .into_response();
+    }
+    let hook_token = add_turn_hooks(&state, &mut command);
+    push_prompt(&mut command, Some(prompt.clone()));
+    let spawned = state
+        .host
+        .live_or_spawn(&uuid, || spawn_registered(&state, command, hook_token));
+    match spawned {
+        // Another resume won the race: hand it the message instead.
+        Ok((live, true)) => queue_message(&state, &live, &prompt),
+        Ok((live, false)) => {
+            state.events.record(
+                "session-sent",
+                serde_json::json!({ "ptyId": live.id.to_string(), "uuid": uuid, "resumed": true }),
+            );
+            (
+                StatusCode::CREATED,
+                axum::Json(serde_json::json!({
+                    "id": live.id.to_string(),
+                    "cwd": live.cwd.as_ref().map(|c| c.display().to_string()),
+                })),
+            )
+                .into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed to spawn pty").into_response(),
+    }
+}
+
+/// Queue `prompt` for a running session and type it now if its turn is over.
+fn queue_message(state: &AppState, live: &host::LivePty, prompt: &str) -> Response {
+    let Some(token) = state.turns.token_of_pty(live.id) else {
+        return (
+            StatusCode::CONFLICT,
+            "the session's pty has no turn hooks, so nothing can tell when its turn ends",
+        )
+            .into_response();
+    };
+    // A typed newline would submit half the message.
+    let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    state.outbox.queue_wake(&token, line);
+    let idle = state.turns.state_of(live.id).is_some_and(|s| !s.turn_open);
+    if idle {
+        crate::outbox::deliver_wakes(state, &token);
+    }
+    state.events.record(
+        "session-sent",
+        serde_json::json!({ "ptyId": live.id.to_string(), "uuid": live.uuid(), "delivered": idle }),
+    );
+    (
+        StatusCode::ACCEPTED,
+        axum::Json(serde_json::json!({ "id": live.id.to_string(), "delivered": idle })),
+    )
+        .into_response()
+}
+
 /// Append a first message to a claude command. Last, after `--`, so a prompt that starts
 /// with `-` is a message and not a flag; a blank prompt adds nothing.
 fn push_prompt(command: &mut PtyCommand, prompt: Option<String>) {

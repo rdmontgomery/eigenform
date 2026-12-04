@@ -189,6 +189,15 @@ impl SessionTurns {
             .map(|(p, _)| *p)
     }
 
+    /// The hook token `pty` was spawned with, if any.
+    pub fn token_of_pty(&self, pty: PtyId) -> Option<String> {
+        self.token_of
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&pty)
+            .cloned()
+    }
+
     /// The turn state of `pty`, if it was spawned with hooks and any have arrived.
     pub fn state_of(&self, pty: PtyId) -> Option<TurnState> {
         let token = self
