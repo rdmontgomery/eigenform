@@ -104,6 +104,7 @@ export type { TabDescriptor, TabReconcileAction };
 const LS_KEY = "eigenform:term:tabs:v1";
 const LS_RAIL = "eigenform:term:rail:v1";
 const LS_RAIL_SPLITS = "eigenform:term:rail-splits:v1";
+const LS_TAB_ROWS = "eigenform:term:tab-rows:v1";
 
 
 // ---------------------------------------------------------------------------
@@ -253,6 +254,7 @@ export function mountShell(appEl: HTMLElement): void {
   overstory.addEventListener(
     "wheel",
     (e) => {
+      if (tabRows) return; // wrapped rows scroll up and down on their own
       if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       overstory.scrollLeft += e.deltaY;
       e.preventDefault();
@@ -284,7 +286,17 @@ export function mountShell(appEl: HTMLElement): void {
   const sortBtn = el("button", "icon-btn topbar-sort-btn");
   sortBtn.title = "Sort tabs — by last message sent, or grouped by directory";
   sortBtn.append(icon("sort", 15));
-  sortBtn.addEventListener("click", () => openTabOrderMenu(sortBtn, reorderTabsOnce));
+  sortBtn.addEventListener("click", () =>
+    openTabOrderMenu(sortBtn, reorderTabsOnce, {
+      on: tabRows,
+      toggle: () => {
+        tabRows = !tabRows;
+        localStorage.setItem(LS_TAB_ROWS, tabRows ? "1" : "0");
+        applyTabRows();
+        overstory.querySelector(".tab--active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      },
+    }),
+  );
   // The overstory as a 2D canvas; the strip is its left-to-right reading (tab-canvas.ts).
   const tabCanvas = mountTabCanvas({
     cards: () =>
@@ -327,6 +339,21 @@ export function mountShell(appEl: HTMLElement): void {
       }),
   });
   topbar.append(railBtn, tabSearch.el, sortBtn, tabCanvas.button, overstory, controls);
+  // Tabs wrapped into rows (the sort menu's toggle): the bar grows a row at a time once
+  // they don't fit, and the terminal below re-fits whenever its height changes.
+  let tabRows = localStorage.getItem(LS_TAB_ROWS) === "1";
+  function applyTabRows() {
+    topbar.classList.toggle("topbar--rows", tabRows);
+    sortBtn.classList.toggle("icon-btn--active", tabRows);
+  }
+  applyTabRows();
+  let topbarH = 0;
+  new ResizeObserver(() => {
+    const h = topbar.offsetHeight;
+    if (h === topbarH) return;
+    topbarH = h;
+    fitActive();
+  }).observe(topbar);
 
   const termArea = el("div", "term-area");
   const termHeader = el("div", "term-header");

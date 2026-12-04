@@ -129,3 +129,32 @@ test("the active tab is scrolled into view", async () => {
   });
   assert.ok(visible, "the active tab sits inside the overstory's visible area");
 });
+
+test("Wrap into rows stacks the tabs in rows, every one on screen, and the terminal re-fits", async () => {
+  const termBefore = (await page.locator(".term-area").boundingBox())!.height;
+  await page.click(".topbar-sort-btn");
+  await page.click(".tab-order-rows");
+  await page.waitForFunction(() => document.querySelector(".topbar")!.classList.contains("topbar--rows"));
+  const tops = await page.$$eval(".tab", (ts) => ts.map((t) => Math.round(t.getBoundingClientRect().top)));
+  const rows = new Set(tops).size;
+  assert.ok(rows >= 2, `tabs sit on ${rows} rows`);
+  const offscreen = await page.$$eval(".tab", (ts) => {
+    const strip = ts[0]!.parentElement!.getBoundingClientRect();
+    return ts.filter((t) => {
+      const r = t.getBoundingClientRect();
+      return r.left < strip.left - 1 || r.right > strip.right + 1;
+    }).length;
+  });
+  assert.equal(offscreen, 0, "no tab is scrolled off sideways");
+  const termAfter = (await page.locator(".term-area").boundingBox())!.height;
+  assert.ok(termAfter < termBefore, `the terminal gave the rows room (${termBefore} → ${termAfter})`);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows.png` });
+
+  await page.reload();
+  await page.waitForSelector(".topbar--rows .tab");
+  await page.click(".topbar-sort-btn");
+  await page.click(".tab-order-rows");
+  await page.waitForFunction(() => !document.querySelector(".topbar")!.classList.contains("topbar--rows"));
+  const one = await page.$$eval(".tab", (ts) => new Set(ts.map((t) => Math.round(t.getBoundingClientRect().top))).size);
+  assert.equal(one, 1, "off again: one scrolling row");
+});
