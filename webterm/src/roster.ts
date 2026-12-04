@@ -99,8 +99,8 @@ export interface RosterRow {
    */
   uuid?: string;
   /** ISO-8601 string shown as the row's relative-recency text and used for
-   *  age-group bucketing. For live rows: when you last typed into the pty
-   *  (lastInput, else spawnedAt), which also sorts the live group. For disk-only rows:
+   *  age-group bucketing. For live rows: when you last used it (lastUsed), which
+   *  also sorts the live group. For disk-only rows:
    *  recency from forest, which also sorts the disk group (lexicographic
    *  comparison is chronological here because all timestamps share the same
    *  +00:00 UTC offset from the backend). */
@@ -200,9 +200,11 @@ function idDesc(a: string, b: string): number {
   return a > b ? -1 : a < b ? 1 : 0;
 }
 
-/** When a person last used a live pty: lastInput, else (older daemon) spawn. */
-function lastUsed(p: PtyInfo): string {
-  return p.lastInput ?? p.spawnedAt;
+/** When a person last used a live pty: lastInput (for a claude with turn hooks, its
+ *  last prompt). Null means no prompt since it was spawned here, so opening a session to
+ *  read it doesn't move it: its transcript's own recency stands, else the spawn. */
+function lastUsed(p: PtyInfo, forest: ForestItem | undefined): string {
+  return p.lastInput ?? forest?.recency ?? p.spawnedAt;
 }
 
 // ---------------------------------------------------------------------------
@@ -214,8 +216,9 @@ function lastUsed(p: PtyInfo): string {
  *
  * Ordering:
  *   1. Live (registry-backed) rows first, sorted by last use DESC: lastInput
- *      (the daemon stamps it when a person types into the pty, spawn counts as
- *      the first use; an older daemon without it falls back to spawnedAt), ties
+ *      (the daemon stamps it when a person types into the pty, or for a claude
+ *      with turn hooks, when a prompt goes in; null → the transcript's recency,
+ *      else spawnedAt), ties
  *      by spawnedAt DESC then pty id DESC. Deliberately NOT lastActivity: the
  *      daemon stamps that on every pty output chunk, and a live claude TUI
  *      emits output near-constantly (spinner frames, status repaints) — sorting
@@ -289,9 +292,10 @@ export function buildRoster(
   // output order canonical — no post-sort on a churning timestamp.
   // ------------------------------------------------------------------
   const desc = (a: string, b: string) => (a > b ? -1 : a < b ? 1 : 0);
+  const forestOf = (uuid: string | null) => (uuid === null ? undefined : forestByUuid.get(uuid));
   mutPtys.sort(
     (a, b) =>
-      desc(lastUsed(a.info), lastUsed(b.info)) ||
+      desc(lastUsed(a.info, forestOf(a.uuid)), lastUsed(b.info, forestOf(b.uuid))) ||
       desc(a.info.spawnedAt, b.info.spawnedAt) ||
       idDesc(a.info.id, b.info.id),
   );
@@ -350,7 +354,7 @@ export function buildRoster(
       liveness: p.state === "exited" ? "none" : "eigenform",
       activity: ptyActivity(p.state),
       ptyId: p.id,
-      recency: lastUsed(p),
+      recency: lastUsed(p, forestOf(resolvedUuid)),
     };
     if (effectiveCwd !== null) {
       row.cwd = effectiveCwd;

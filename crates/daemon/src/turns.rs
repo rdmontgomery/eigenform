@@ -51,6 +51,8 @@ pub struct TurnState {
     pub subagents: HashSet<String>,
     /// The session transcript, from the hook payload's `transcript_path`.
     pub transcript: Option<PathBuf>,
+    /// When the last `UserPromptSubmit` arrived: the last time a prompt went in.
+    pub last_prompt: Option<SystemTime>,
 }
 
 impl TurnState {
@@ -62,7 +64,10 @@ impl TurnState {
         }
         let agent = event.get("agent_id").and_then(|v| v.as_str());
         match event.get("hook_event_name").and_then(|v| v.as_str()) {
-            Some("UserPromptSubmit") => self.turn_open = true,
+            Some("UserPromptSubmit") => {
+                self.turn_open = true;
+                self.last_prompt = Some(SystemTime::now());
+            }
             Some("Stop" | "StopFailure") => self.turn_open = false,
             Some("SubagentStart") => {
                 if let Some(a) = agent {
@@ -202,6 +207,21 @@ impl SessionTurns {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&token)
             .cloned()
+    }
+
+    /// Is `pty`'s claude in a turn? `None` when no hooks have arrived from it. An Esc
+    /// fires no hook, so an open turn whose transcript ends in the interrupt marker is
+    /// closed; the transcript is read only when `recent_output` could make it count.
+    pub fn turn_open(&self, pty: PtyId, recent_output: bool) -> Option<bool> {
+        let state = self.state_of(pty).filter(|s| s.seen)?;
+        if !state.turn_open || !recent_output {
+            return Some(state.turn_open);
+        }
+        let interrupted = state
+            .transcript
+            .as_deref()
+            .is_some_and(transcript_ends_interrupted);
+        Some(!interrupted)
     }
 
     /// Is it safe to kill `pty`, whose child is `child_pid`?

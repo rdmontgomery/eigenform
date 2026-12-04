@@ -712,9 +712,13 @@ impl PtyState {
     }
 }
 
-/// Classify a pty's state from its visible grid, time since last output, and exit flag.
+/// Classify a pty's state from its visible grid, time since last output, exit flag, and
+/// what the turn hooks say (`turn_open`: `None` when the pty sends no hooks, a plain
+/// shell or a claude spawned without them).
 ///
 /// Precedence: **exited → working (activity < [`WORKING_THRESHOLD`]) → waiting → idle**.
+/// With hooks, output only counts as working inside an open turn: a claude repainting
+/// because a tab was clicked, focused or resized is not responding to anything.
 /// Working outranks waiting deliberately: the selector rows persist in the grid while
 /// claude streams text above them, so a *streaming* selector reads as working; a
 /// *blocked* selector emits no output, so the activity gate falls through to the grid
@@ -722,11 +726,16 @@ impl PtyState {
 ///
 /// `rows` tolerates short/empty vecs: [`TermModel::rows_text`] elides trailing blank
 /// rows (`contents().lines()`), so `rows.len()` is not the viewport height.
-pub fn classify(rows: &[String], since_activity: Duration, exited: bool) -> PtyState {
+pub fn classify(
+    rows: &[String],
+    since_activity: Duration,
+    exited: bool,
+    turn_open: Option<bool>,
+) -> PtyState {
     if exited {
         return PtyState::Exited;
     }
-    if since_activity < WORKING_THRESHOLD {
+    if since_activity < WORKING_THRESHOLD && turn_open != Some(false) {
         return PtyState::Working;
     }
     if is_selector_grid(rows) {
@@ -996,7 +1005,7 @@ impl LivePty {
     /// feeding a chunk and stamping activity between them, which at worst reads a
     /// just-pre-output grid against just-post-output activity, i.e. resolves to working
     /// either way.
-    pub fn state(&self) -> PtyState {
+    pub fn state(&self, turn_open: Option<bool>) -> PtyState {
         let rows = {
             let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             shared.model.rows_text()
@@ -1006,7 +1015,7 @@ impl LivePty {
             let since = meta.last_activity.elapsed().unwrap_or(Duration::ZERO); // clock skew (activity "in the future") → treat as just-now.
             (since, meta.exited_at.is_some())
         };
-        classify(&rows, since_activity, exited)
+        classify(&rows, since_activity, exited, turn_open)
     }
 
     /// When the child exited, or `None` while it is still running.
@@ -1085,9 +1094,11 @@ impl LivePty {
 /// tab switch once claude enables focus reporting), cursor-position and status reports
 /// (`CSI … R`, `CSI … n`), device attributes (`CSI ? … c`, `CSI > … c`), mode reports
 /// (`CSI … $ y`), window reports (`CSI … t`), OSC/DCS/APC replies, and SGR mouse
-/// *motion* (hover). Those arrive whenever a tab is attached or focused, so counting
-/// them would bump a session you merely looked at. Anything else (a printable byte,
-/// Enter, an arrow or function key, a click or wheel) is use.
+/// events: hover, and the clicks and wheel ticks of reading a tab (claude turns mouse
+/// reporting on, so clicking into its terminal sends a press and release). Those arrive
+/// whenever a tab is attached, focused or read, so counting them would bump a session
+/// you merely looked at. Anything else (a printable byte, Enter, an arrow or function
+/// key) is use.
 pub fn is_user_input(bytes: &[u8]) -> bool {
     const ESC: u8 = 0x1b;
     let mut i = 0;
@@ -1128,14 +1139,8 @@ pub fn is_user_input(bytes: &[u8]) -> bool {
                     b'R' | b'n' | b't' => true,
                     b'c' => matches!(body.first(), Some(b'?' | b'>')),
                     b'y' => body.last() == Some(&b'$'),
-                    b'M' | b'm' if body.first() == Some(&b'<') => {
-                        // SGR mouse: the motion flag (32) on the button code marks hover.
-                        let code = body[1..].split(|&b| b == b';').next().unwrap_or(&[]);
-                        std::str::from_utf8(code)
-                            .ok()
-                            .and_then(|c| c.parse::<u32>().ok())
-                            .is_some_and(|b| b & 32 != 0)
-                    }
+                    // SGR mouse: clicking into a tab or wheeling through it is reading it.
+                    b'M' | b'm' => body.first() == Some(&b'<'),
                     _ => false,
                 };
                 if !report {
@@ -1169,6 +1174,21 @@ mod tests {
     }
 
     #[test]
+    fn output_outside_an_open_turn_is_not_working() {
+        // A repaint after a click, focus or resize: hooks say no turn is open.
+        assert_eq!(
+            classify(&[], age_secs(1), false, Some(false)),
+            PtyState::Idle
+        );
+        assert_eq!(
+            classify(&[], age_secs(1), false, Some(true)),
+            PtyState::Working
+        );
+        // No hooks (a plain shell): output is all there is to go on.
+        assert_eq!(classify(&[], age_secs(1), false, None), PtyState::Working);
+    }
+
+    #[test]
     fn typing_is_user_input() {
         for b in [
             &b"a"[..],
@@ -1182,9 +1202,7 @@ mod tests {
         ] {
             assert!(is_user_input(b), "{b:?} is a person typing");
         }
-        // A click (press) and a wheel tick are use; so is a report followed by a key.
-        assert!(is_user_input(b"\x1b[<0;10;5M"));
-        assert!(is_user_input(b"\x1b[<64;10;5M"));
+        // A report followed by a key is use.
         assert!(is_user_input(b"\x1b[I\x1b[A"));
     }
 
@@ -1204,6 +1222,8 @@ mod tests {
             b"\x1b]10;rgb:ffff/ffff/ffff\x07",   // OSC colour reply, BEL
             b"\x1bP1$r0m\x1b\\",                 // DCS reply
             b"\x1b[<35;10;5M",                   // SGR mouse hover
+            b"\x1b[<0;10;5M\x1b[<0;10;5m",       // a click into the tab
+            b"\x1b[<64;10;5M",                   // a wheel tick
             b"",
         ] {
             assert!(
@@ -1577,31 +1597,37 @@ mod tests {
             " ❯ 1. Yes, I trust this folder".into(),
             "   2. No, exit".into(),
         ];
-        assert_eq!(classify(&rows, age_secs(10), false), PtyState::Waiting);
+        assert_eq!(
+            classify(&rows, age_secs(10), false, None),
+            PtyState::Waiting
+        );
     }
 
     #[test]
     fn recent_output_means_working() {
-        assert_eq!(classify(&[], age_secs(1), false), PtyState::Working);
+        assert_eq!(classify(&[], age_secs(1), false, None), PtyState::Working);
     }
 
     #[test]
     fn quiet_prompt_means_idle() {
         assert_eq!(
-            classify(&["> ".into()], age_secs(60), false),
+            classify(&["> ".into()], age_secs(60), false, None),
             PtyState::Idle
         );
     }
 
     #[test]
     fn exited_wins() {
-        assert_eq!(classify(&[], age_secs(1), true), PtyState::Exited);
+        assert_eq!(classify(&[], age_secs(1), true, None), PtyState::Exited);
     }
 
     #[test]
     fn numbered_list_without_caret_is_not_waiting() {
         let rows = vec!["1. apples".into(), "2. oranges".into()];
-        assert_ne!(classify(&rows, age_secs(10), false), PtyState::Waiting);
+        assert_ne!(
+            classify(&rows, age_secs(10), false, None),
+            PtyState::Waiting
+        );
     }
 
     #[test]
@@ -1609,7 +1635,10 @@ mod tests {
         // Exactly one ❯ is the corroborator (spike 08): two selected rows is not
         // a coherent selector, so it falls through to idle, not waiting.
         let rows = vec!["❯ 1. one".into(), "❯ 2. two".into()];
-        assert_ne!(classify(&rows, age_secs(10), false), PtyState::Waiting);
+        assert_ne!(
+            classify(&rows, age_secs(10), false, None),
+            PtyState::Waiting
+        );
     }
 
     #[test]
@@ -1617,7 +1646,10 @@ mod tests {
         // Spike 08 says ≥2 *consecutive* numbered rows. A blank row between them
         // breaks the run, so this is not a waiting selector.
         let rows = vec![" ❯ 1. Yes".into(), "".into(), "   2. No".into()];
-        assert_ne!(classify(&rows, age_secs(10), false), PtyState::Waiting);
+        assert_ne!(
+            classify(&rows, age_secs(10), false, None),
+            PtyState::Waiting
+        );
     }
 
     #[test]
@@ -1626,7 +1658,7 @@ mod tests {
         // (activity < 2s) means working even if the grid is present. A *blocked*
         // selector produces no output, so the activity gate falls through to waiting.
         let rows = vec![" ❯ 1. Yes".into(), "   2. No".into()];
-        assert_eq!(classify(&rows, age_secs(1), false), PtyState::Working);
+        assert_eq!(classify(&rows, age_secs(1), false, None), PtyState::Working);
     }
 
     #[test]
@@ -1635,7 +1667,7 @@ mod tests {
         // At exactly 2s the gate does NOT fire; the grid is checked instead.
         // An empty grid → Idle (not Working).
         assert_eq!(
-            classify(&[], WORKING_THRESHOLD, false),
+            classify(&[], WORKING_THRESHOLD, false, None),
             PtyState::Idle,
             "at exactly the 2s boundary the working gate must NOT apply"
         );
@@ -1643,7 +1675,7 @@ mod tests {
         // NOT fire, so the grid check runs and yields Waiting (not Working).
         let selector_rows = vec![" ❯ 1. Yes".to_string(), "   2. No".to_string()];
         assert_eq!(
-            classify(&selector_rows, WORKING_THRESHOLD, false),
+            classify(&selector_rows, WORKING_THRESHOLD, false, None),
             PtyState::Waiting,
             "at exactly the boundary with a selector grid: Waiting, not Working"
         );
@@ -1658,7 +1690,7 @@ mod tests {
             "   2. No, exit".into(),
         ];
         assert_eq!(
-            classify(&selector_rows, WORKING_THRESHOLD, true),
+            classify(&selector_rows, WORKING_THRESHOLD, true, None),
             PtyState::Exited,
             "exited must win over a selector grid"
         );
