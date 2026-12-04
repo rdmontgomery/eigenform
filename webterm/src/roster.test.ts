@@ -141,6 +141,18 @@ test("within live group, the session you typed into last is on top", () => {
   assert.equal(rows[0]!.recency, "2026-06-11T12:00:00Z", "recency shows last use");
 });
 
+test("a claude opened just to read it keeps its transcript's time, not its spawn", () => {
+  // pty 1 was resumed a moment ago but no prompt went in (lastInput null); pty 2 got a
+  // prompt an hour before that resume. The resumed one sits at its transcript's time.
+  const ptys: PtyInfo[] = [
+    pty({ id: "1", uuid: "old", spawnedAt: "2026-06-11T12:00:00Z", lastInput: null }),
+    pty({ id: "2", uuid: "busy", spawnedAt: "2026-06-11T08:00:00Z", lastInput: "2026-06-11T11:00:00Z" }),
+  ];
+  const rows = buildRoster(ptys, [forest({ uuid: "old", recency: "2026-06-10T09:00:00Z" })], {});
+  assert.deepEqual(rows.map((r) => r.ptyId), ["2", "1"]);
+  assert.equal(rows[1]!.recency, "2026-06-10T09:00:00Z");
+});
+
 test("within live group, rows do NOT sort by lastActivity", () => {
   // lastActivity churns on every pty output chunk (spinner frames), so sorting
   // on it made live rows leapfrog on each poll. Same input time → spawn order.

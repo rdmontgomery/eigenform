@@ -22,8 +22,9 @@ export type PtyState = "working" | "waiting" | "idle" | "exited";
  * - `cwd`: None when the pty was spawned without a working directory → null.
  * - `uuid`: None until the JSONL watcher or reconcile detects the session → null.
  * - `spawnedAt` / `lastActivity` / `lastInput`: ISO-8601 (rfc3339).
- * - `lastInput`: when a person last typed into the pty (spawn counts). Optional
- *   so an older daemon that doesn't report it still parses; fall back to spawnedAt.
+ * - `lastInput`: when a person last typed into the pty (spawn counts); for a claude
+ *   with turn hooks, when a prompt last went in, null before the first. Optional so an
+ *   older daemon that doesn't report it still parses.
  */
 export interface PtyInfo {
   id: string;
@@ -32,7 +33,7 @@ export interface PtyInfo {
   state: PtyState;
   spawnedAt: string;
   lastActivity: string;
-  lastInput?: string;
+  lastInput?: string | null;
 }
 
 /**

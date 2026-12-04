@@ -590,18 +590,28 @@ pub(crate) async fn pty_list_route(State(state): State<AppState>) -> Response {
                 let meta = live.meta_snapshot();
                 (meta.uuid, meta.last_activity, meta.last_input)
             };
+            let recent = last_activity
+                .elapsed()
+                .map_or(true, |d| d < crate::host::WORKING_THRESHOLD);
+            let turn_open = state.turns.turn_open(live.id, recent);
             // The classifier owns the exited short-circuit now (precedence: exited →
             // working → waiting → idle); `state()` takes shared then meta sequentially.
-            let state = live.state().as_str();
+            let pty_state = live.state(turn_open).as_str();
             let to_iso = |t: SystemTime| DateTime::<Utc>::from(t).to_rfc3339();
+            // A claude with hooks was last used when a prompt last went in, not when its
+            // tab was last clicked or typed in; null until its first prompt here.
+            let last_input = match state.turns.state_of(live.id).filter(|s| s.seen) {
+                Some(turn) => turn.last_prompt.map(to_iso),
+                None => Some(to_iso(last_input)),
+            };
             serde_json::json!({
                 "id": live.id.to_string(),
                 "cwd": live.cwd.as_ref().map(|c| c.display().to_string()),
                 "uuid": uuid,
-                "state": state,
+                "state": pty_state,
                 "spawnedAt": to_iso(live.spawned_at),
                 "lastActivity": to_iso(last_activity),
-                "lastInput": to_iso(last_input),
+                "lastInput": last_input,
             })
         })
         .collect();
