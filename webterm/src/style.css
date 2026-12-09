@@ -1163,21 +1163,29 @@ a.rail-feed-title:hover { text-decoration: underline; }
   align-self: flex-start;
   margin-top: calc((var(--topbar-h) - 28px) / 2);
 }
-/* Rows are an even grid across the full width: every tab, the active one included,
-   is one column wide, so clicking a tab can't change its size and bump it (and the
-   tabs after it) onto another row. */
+/* Rows: each tab is as wide as its title, up to 300px (about 30 characters beside
+   the clock and buttons; session titles are often whole first prompts, and the full
+   one is in the tab's tooltip), and rows end where their tabs do. Clicking a tab must not change its width, or it (and every tab after
+   it) rewraps: so in rows the active tab keeps the inactive sizing, the label one
+   weight, and every tab reserves the snooze / close buttons' room (hidden, not
+   removed, until hover or active). */
 .topbar--rows .overstory {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
-  grid-auto-rows: var(--tab-row-h);
-  align-content: start;
+  flex-wrap: wrap;
+  align-content: flex-start;
   overflow-x: hidden;
   overflow-y: auto;
   max-height: calc(var(--tab-row-h) * 4);
 }
 .topbar--rows .tab,
-.topbar--rows .tab--active { min-width: 0; max-width: none; }
-.topbar--rows .tab-new { justify-self: start; }
+.topbar--rows .tab--active { flex: 0 0 auto; min-width: 0; max-width: min(300px, 100%); }
+.topbar--rows .tab-text { flex: 0 1 auto; }
+.topbar--rows .tab--active .tab-label { font-weight: 500; }
+.topbar--rows .tab-snooze,
+.topbar--rows .tab-close { display: inline-flex; visibility: hidden; }
+.topbar--rows .tab:hover .tab-snooze, .topbar--rows .tab:hover .tab-close,
+.topbar--rows .tab--active .tab-snooze, .topbar--rows .tab--active .tab-close { visibility: visible; }
+/* "9m" → "10m" mustn't nudge a row either. */
+.topbar--rows .tab-cache { min-width: 4ch; text-align: right; }
 .topbar--rows .tab,
 .topbar--rows .tab-new { height: var(--tab-row-h); }
 .topbar--rows .tab { border-bottom: 1px solid var(--line); }
