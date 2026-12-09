@@ -50,7 +50,7 @@ eigenform is a single local daemon that serves a browser app and hosts your Clau
 
 ```sh
 brew install rdmontgomery/eigenform/eigenform
-brew upgrade eigenform      # later; then `ef` moves the running daemon's sessions to the new binary
+ef upgrade                  # later: brew upgrade, then move the running daemon's sessions onto it
 ```
 
 Or build from a checkout. The app is baked into the binary — no Node, no build step, no flags at runtime:
@@ -65,11 +65,11 @@ eigenform           # starts the daemon and opens the app in your browser
 ```sh
 eigenform           # launch (or reopen) the app — backgrounds the daemon
 eigenform status    # is a daemon running? (pid + version)
-eigenform upgrade   # replace the running daemon with this binary, sessions and all
+eigenform upgrade   # brew upgrade eigenform, then move the daemon onto it, sessions and all
 eigenform stop      # shut the daemon down (ends the sessions it hosts)
 ```
 
-**Upgrades don't end sessions.** When `eigenform` finds a daemon of another version running, it upgrades it in place (`eigenform upgrade` does the same on demand, e.g. between two dev builds, which share a version). The new binary starts as `eigenform daemon --take-over`, and the running daemon hands it the listening socket and every live pty's master over a Unix socket (`SCM_RIGHTS`), along with each session's screen, turn-hook state and parked outboxes. The claude processes never notice: their terminal never closes, a turn in progress keeps going, and open tabs reconnect to the same sessions. If the new daemon fails before it confirms, the old one picks up where it left off. Not carried: a plan review waiting in the pane (Claude Code falls back to its own prompt), and the daemon's command-line flags (the new one starts with the defaults). The first move onto this needs one last `eigenform stop && eigenform`, since older daemons can't hand off. Design: [`crates/daemon/src/handoff.rs`](crates/daemon/src/handoff.rs).
+**Upgrades don't end sessions.** `eigenform upgrade` runs `brew upgrade eigenform`, then has the freshly installed binary take over the running daemon. `eigenform` alone does the take-over whenever it finds a daemon of another version running (say, after a plain `brew upgrade`). Built from a checkout, `just install && eigenform upgrade` does the same: a binary that isn't a Homebrew install skips brew, and `--local` skips it on purpose (dev builds share a version, so `eigenform` alone won't switch between them). The new binary starts as `eigenform daemon --take-over`, and the running daemon hands it the listening socket and every live pty's master over a Unix socket (`SCM_RIGHTS`), along with each session's screen, turn-hook state and parked outboxes. The claude processes never notice: their terminal never closes, a turn in progress keeps going, and open tabs reconnect to the same sessions. If the new daemon fails before it confirms, the old one picks up where it left off. Not carried: a plan review waiting in the pane (Claude Code falls back to its own prompt), and the daemon's command-line flags (the new one starts with the defaults). The first move onto this needs one last `eigenform stop && eigenform`, since older daemons can't hand off. Design: [`crates/daemon/src/handoff.rs`](crates/daemon/src/handoff.rs).
 
 For a foreground daemon (dev, debugging, scripting) use the explicit `eigenform daemon` (`--port`, `--open`, `--cmd`, `--workspace`, `--dev`); there `Ctrl-C` stops it. Background logs go to `~/.eigenform/state/daemon.log`. The pty spawns your `$SHELL`; **`claude` is only ever launched from inside the app**, never by the daemon.
 
