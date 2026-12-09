@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -1040,10 +1040,24 @@ async fn attach_socket(socket: WebSocket, live: Arc<host::LivePty>) {
 
 /// A command running in a pseudo-terminal: stream its output via [`Pty::reader`], send
 /// input via [`Pty::write_input`], and follow the terminal size via [`Pty::resize`].
-pub struct Pty {
-    master: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
-    writer: Box<dyn Write + Send>,
+///
+/// Either this daemon spawned it, or it was handed over by the daemon it replaced
+/// ([`crate::handoff`]): an adopted pty is just the master fd and the child's pid, since
+/// the child belongs to (and is reaped by) whoever spawned it, or init once that exits.
+pub struct Pty(PtyInner);
+
+enum PtyInner {
+    Spawned {
+        master: Box<dyn MasterPty + Send>,
+        child: Box<dyn Child + Send + Sync>,
+        /// portable-pty's writer types `\n` + EOF into the child when dropped. A daemon
+        /// handing its sessions over exits without dropping it, so they never see that.
+        writer: Box<dyn Write + Send>,
+    },
+    Adopted {
+        master: std::fs::File,
+        pid: u32,
+    },
 }
 
 impl Pty {
@@ -1081,54 +1095,129 @@ impl Pty {
         drop(pair.slave);
         let writer = pair.master.take_writer()?;
 
-        Ok(Pty {
+        Ok(Pty(PtyInner::Spawned {
             master: pair.master,
             child,
             writer,
+        }))
+    }
+
+    /// A pty another daemon spawned and handed over: its master fd and its child's pid.
+    pub fn adopt(master: std::os::fd::OwnedFd, pid: u32) -> Pty {
+        Pty(PtyInner::Adopted {
+            master: std::fs::File::from(master),
+            pid,
         })
     }
 
-    /// A fresh reader over the pty's output. Reads block until data or EOF.
-    pub fn reader(&self) -> anyhow::Result<Box<dyn Read + Send>> {
-        self.master.try_clone_reader()
+    /// The master's fd, to hand to the next daemon. Borrowed: this pty still owns it.
+    pub fn master_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        match &self.0 {
+            // portable-pty's unix master always has an fd.
+            PtyInner::Spawned { master, .. } => master.as_raw_fd().unwrap_or(-1),
+            PtyInner::Adopted { master, .. } => master.as_raw_fd(),
+        }
+    }
+
+    /// A fresh reader over the pty's output: its own dup of the master, so a pump can
+    /// wait on it (see `host::wait_readable`) and close it without touching the pty.
+    pub fn reader(&self) -> anyhow::Result<std::fs::File> {
+        use std::os::fd::BorrowedFd;
+        let fd = self.master_fd();
+        anyhow::ensure!(fd >= 0, "pty has no master fd");
+        // SAFETY: `fd` is the master this pty owns and keeps open for this call.
+        let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+        Ok(std::fs::File::from(owned))
     }
 
     /// OS pid of the child, for `sessions/<pid>.json` reconciliation. `None` once
     /// the child has been reaped.
     pub fn child_pid(&self) -> Option<u32> {
-        self.child.process_id()
+        match &self.0 {
+            PtyInner::Spawned { child, .. } => child.process_id(),
+            PtyInner::Adopted { pid, .. } => Some(*pid),
+        }
     }
 
     /// Block until the child exits, reaping the zombie. Called by the session host's
     /// pump at EOF (the reader saw the master close), so the child is already dying or
     /// dead and this returns promptly. Errors propagate from the underlying wait.
+    ///
+    /// An adopted child isn't ours to wait on: the daemon that spawned it is gone, so it
+    /// was reparented, and init reaps it.
     pub fn wait_child(&mut self) -> std::io::Result<()> {
-        self.child.wait().map(|_status| ())
+        match &mut self.0 {
+            PtyInner::Spawned { child, .. } => child.wait().map(|_status| ()),
+            PtyInner::Adopted { .. } => Ok(()),
+        }
     }
 
-    /// Signal the child to terminate (SIGKILL via portable-pty's `kill`). The pump's
-    /// EOF path then reaps it; an explicit `wait_child` here would block, so callers
-    /// that want a synchronous reap call `wait_child` after.
+    /// Signal the child to terminate (SIGHUP, then SIGKILL after a short grace, as
+    /// portable-pty's `kill` does). The pump's EOF path then reaps it; an explicit
+    /// `wait_child` here would block, so callers that want a synchronous reap call
+    /// `wait_child` after.
     pub fn kill_child(&mut self) -> std::io::Result<()> {
-        self.child.kill()
+        match &mut self.0 {
+            PtyInner::Spawned { child, .. } => child.kill(),
+            PtyInner::Adopted { pid, .. } => kill_adopted(*pid),
+        }
     }
 
     /// Send bytes to the child's stdin.
     pub fn write_input(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.writer.write_all(bytes)?;
-        self.writer.flush()
+        let writer: &mut dyn Write = match &mut self.0 {
+            PtyInner::Spawned { writer, .. } => writer,
+            PtyInner::Adopted { master, .. } => master,
+        };
+        writer.write_all(bytes)?;
+        writer.flush()
     }
 
     /// Tell the pty the terminal was resized to `(cols, rows)`.
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
-        self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
+        match &self.0 {
+            PtyInner::Spawned { master, .. } => master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })?,
+            PtyInner::Adopted { master, .. } => {
+                use std::os::fd::AsRawFd;
+                let size = libc::winsize {
+                    ws_row: rows,
+                    ws_col: cols,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                };
+                // SAFETY: TIOCSWINSZ reads one `winsize` from a valid pointer.
+                if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) } != 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+        }
         Ok(())
     }
+}
+
+/// SIGHUP an adopted child, give it a quarter second, then SIGKILL. There is no
+/// `try_wait` for a process we didn't spawn: `kill(pid, 0)` failing is how we see it
+/// gone (a zombie still answers, but init reaps those promptly).
+fn kill_adopted(pid: u32) -> std::io::Result<()> {
+    let pid = pid as libc::pid_t;
+    // SAFETY: plain signal sends; a pid that's gone just errors.
+    if unsafe { libc::kill(pid, libc::SIGHUP) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return Ok(());
+        }
+    }
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    Ok(())
 }
 
 #[cfg(test)]

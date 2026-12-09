@@ -261,6 +261,11 @@ impl TermModel {
         }
     }
 
+    /// The viewport size, `(rows, cols)`.
+    pub fn size(&self) -> (u16, u16) {
+        self.parser.screen().size()
+    }
+
     /// Resize the viewport (e.g. on client window resize).
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.parser.screen_mut().set_size(rows, cols);
@@ -379,12 +384,6 @@ impl SessionHost {
     ///
     /// `size` is `(cols, rows)` (matching [`crate::Pty::spawn`]); the model is built
     /// at that size so it agrees with the pty from byte zero.
-    ///
-    /// The pump holds a `Weak<LivePty>`, not a strong `Arc`: once the registry drops
-    /// the entry and every attached receiver is gone, the `LivePty` (and its pty)
-    /// drops, the next `upgrade()` returns `None`, and the pump exits. Attached
-    /// receivers do NOT keep the `LivePty` alive (they hold only the channel), so a
-    /// detached, removed pty really does die.
     pub fn spawn(
         &self,
         program: &str,
@@ -393,19 +392,85 @@ impl SessionHost {
         size: (u16, u16),
     ) -> anyhow::Result<Arc<LivePty>> {
         let pty = crate::Pty::spawn(program, args, cwd, size)?;
-        let mut reader = pty.reader()?;
+        let reader = pty.reader()?;
         let cwd_buf = cwd.map(Path::to_path_buf);
         let live = self.insert(|id| LivePty::new(id, pty, cwd_buf, size));
-        let id = live.id;
         self.record(
             "pty-spawned",
             serde_json::json!({
-                "id": id.to_string(),
+                "id": live.id.to_string(),
                 "program": program,
                 "cwd": cwd.map(|c| c.display().to_string()),
             }),
         );
-        let weak = Arc::downgrade(&live);
+        self.start_pump(&live, reader);
+        Ok(live)
+    }
+
+    /// Register a pty the previous daemon handed over ([`crate::handoff`]) under the id
+    /// it had there, so open tabs reattach to the same id, and start its pump. The
+    /// model is rebuilt by replaying the old daemon's snapshot into a blank one.
+    pub fn adopt(&self, rec: Adopted) -> anyhow::Result<Arc<LivePty>> {
+        let reader = rec.pty.reader()?;
+        let id = rec.id;
+        let mut model = TermModel::new(rec.rows, rec.cols);
+        model.feed(&rec.screen);
+        let now = SystemTime::now();
+        let live = Arc::new(LivePty {
+            id,
+            cwd: rec.cwd,
+            spawned_at: rec.spawned_at,
+            meta: Mutex::new(PtyMeta {
+                uuid: rec.uuid,
+                last_activity: rec.last_activity.min(now),
+                last_input: rec.last_input.min(now),
+                exited_at: None,
+                child_pid: rec.pty.child_pid().unwrap_or(0),
+            }),
+            shared: Mutex::new(PtyShared {
+                model,
+                subscribers: Vec::new(),
+            }),
+            pty: Mutex::new(rec.pty),
+            gate: Arc::default(),
+        });
+        self.next_id.fetch_max(id + 1, Ordering::Relaxed);
+        self.inner.lock().unwrap().insert(id, Arc::clone(&live));
+        self.record(
+            "pty-adopted",
+            serde_json::json!({ "id": id.to_string(), "uuid": live.uuid() }),
+        );
+        self.start_pump(&live, reader);
+        Ok(live)
+    }
+
+    /// Never hand out an id below `next`: the previous daemon's ids, adopted or not,
+    /// stay retired so a stale tab can't land on a new pty.
+    pub fn reserve_ids_below(&self, next: PtyId) {
+        self.next_id.fetch_max(next, Ordering::Relaxed);
+    }
+
+    /// The next id this host would hand out.
+    pub fn next_id(&self) -> PtyId {
+        self.next_id.load(Ordering::Relaxed)
+    }
+
+    /// The reader-thread pump: feed every byte into the model and fan it out to the
+    /// attached subscribers, until EOF.
+    ///
+    /// The pump holds a `Weak<LivePty>`, not a strong `Arc`: once the registry drops
+    /// the entry and every attached receiver is gone, the `LivePty` (and its pty)
+    /// drops, the next `upgrade()` returns `None`, and the pump exits. Attached
+    /// receivers do NOT keep the `LivePty` alive (they hold only the channel), so a
+    /// detached, removed pty really does die.
+    ///
+    /// It never blocks in `read` for long: it waits for output in [`PUMP_TICK`] slices
+    /// and passes the [`PumpGate`] between reads, so a hand-off can freeze it with every
+    /// byte it read already in the model and every byte it didn't still in the pty.
+    fn start_pump(&self, live: &Arc<LivePty>, mut reader: std::fs::File) {
+        let id = live.id;
+        let weak = Arc::downgrade(live);
+        let gate = Arc::clone(&live.gate);
         // The pump records `pty-exited` at reader EOF; hand it a bus clone (the pump
         // holds only a Weak<LivePty>, so it can't reach back through `self`).
         let events = self.events.clone();
@@ -417,11 +482,30 @@ impl SessionHost {
         std::thread::Builder::new()
             .name(format!("pty-pump-{id}"))
             .spawn(move || {
+                use std::os::fd::AsRawFd;
+                let _done = PumpDone(Arc::clone(&gate));
+                let fd = reader.as_raw_fd();
                 let mut buf = [0u8; 4096];
                 loop {
+                    gate.checkpoint();
+                    match wait_readable(fd, PUMP_TICK) {
+                        Ok(true) => {}
+                        // Nothing yet. Stop if the pty was dropped meanwhile.
+                        Ok(false) => {
+                            if weak.strong_count() == 0 {
+                                return;
+                            }
+                            continue;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
                     let n = match reader.read(&mut buf) {
-                        Ok(0) | Err(_) => break, // EOF or read error: stop pumping.
+                        Ok(0) => break, // EOF: stop pumping.
                         Ok(n) => n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        Err(_) => break, // EIO once the child's side closes (Linux).
                     };
                     // Upgrade per-chunk: if the LivePty is gone there's no one to feed.
                     let Some(live) = weak.upgrade() else { break };
@@ -473,8 +557,6 @@ impl SessionHost {
                 }
             })
             .expect("spawn pty-pump thread");
-
-        Ok(live)
     }
 
     /// The live pty for `id`, if still registered.
@@ -893,6 +975,8 @@ pub struct LivePty {
     shared: Mutex<PtyShared>,
     /// write_input / resize go through here; Task 1.5 adds child reaping.
     pty: Mutex<crate::Pty>,
+    /// Lets a hand-off pause the pump between reads ([`PumpGate`]).
+    gate: Arc<PumpGate>,
 }
 
 impl LivePty {
@@ -920,6 +1004,7 @@ impl LivePty {
                 subscribers: Vec::new(),
             }),
             pty: Mutex::new(pty),
+            gate: Arc::default(),
         }
     }
 
@@ -1086,6 +1171,205 @@ impl LivePty {
             .resize(cols, rows)?;
         shared.model.resize(rows, cols);
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hand-off support: pausing a pump, and the record a pty travels as
+// ---------------------------------------------------------------------------
+
+/// How long a pump waits for output before passing its [`PumpGate`] again. Bounds how
+/// long a hand-off waits to freeze an idle pty; output is read the moment it arrives.
+const PUMP_TICK: Duration = Duration::from_millis(100);
+
+/// Where a pump stops between reads while a hand-off is in progress.
+///
+/// The pump only ever reads a chunk and feeds it to the model in one go, then calls
+/// [`PumpGate::checkpoint`]. So once [`PumpGate::freeze`] sees it parked, every byte
+/// read from the pty is in the model, and every byte not yet read is still in the
+/// kernel's buffer for whichever daemon reads next. Nothing is lost or seen twice.
+#[derive(Default)]
+pub struct PumpGate {
+    state: Mutex<GateState>,
+    cv: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    frozen: bool,
+    parked: bool,
+    /// The pump has exited (EOF, or its pty was dropped): nothing left to freeze.
+    done: bool,
+}
+
+impl PumpGate {
+    /// Called by the pump between reads: blocks while frozen.
+    fn checkpoint(&self) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while s.frozen {
+            s.parked = true;
+            self.cv.notify_all();
+            s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        s.parked = false;
+    }
+
+    /// Ask the pump to stop at its next checkpoint. Doesn't wait; see [`Self::wait_parked`].
+    pub fn freeze(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frozen = true;
+    }
+
+    /// Wait up to `timeout` for the pump to park (or to have exited). `true` = it did.
+    pub fn wait_parked(&self, timeout: Duration) -> bool {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (s, _) = self
+            .cv
+            .wait_timeout_while(s, timeout, |s| !(s.parked || s.done))
+            .unwrap_or_else(PoisonError::into_inner);
+        s.parked || s.done
+    }
+
+    /// Has the pump exited? Then its pty has nothing more to say.
+    pub fn is_done(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .done
+    }
+
+    /// Let the pump read again (a hand-off that didn't go through).
+    pub fn thaw(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frozen = false;
+        self.cv.notify_all();
+    }
+}
+
+/// Marks the gate done however the pump thread ends, a panic included.
+struct PumpDone(Arc<PumpGate>);
+
+impl Drop for PumpDone {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .done = true;
+        self.0.cv.notify_all();
+    }
+}
+
+/// Wait up to `timeout` for `fd` to have something to read. EOF and errors count as
+/// readable, so the following `read` reports them.
+///
+/// `poll` on Linux. macOS's `poll` doesn't support devices, ptys included (its man page
+/// says so under BUGS), so there it's `select`, which does.
+#[cfg(not(target_os = "macos"))]
+fn wait_readable(fd: std::os::fd::RawFd, timeout: Duration) -> std::io::Result<bool> {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    let n = unsafe { libc::poll(&mut pfd, 1, timeout.as_millis() as libc::c_int) };
+    match n {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_readable(fd: std::os::fd::RawFd, timeout: Duration) -> std::io::Result<bool> {
+    if fd as usize >= libc::FD_SETSIZE {
+        // Out of select's range: block in `read` as before. Such a pty can't be frozen,
+        // so a hand-off times out waiting for it and the old daemon keeps everything.
+        return Ok(true);
+    }
+    // SAFETY: an fd_set zeroed and filled through the libc macros, an in-range fd.
+    unsafe {
+        let mut set: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&mut set);
+        libc::FD_SET(fd, &mut set);
+        let mut tv = libc::timeval {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
+        };
+        match libc::select(
+            fd + 1,
+            &mut set,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut tv,
+        ) {
+            -1 => Err(std::io::Error::last_os_error()),
+            0 => Ok(false),
+            _ => Ok(true),
+        }
+    }
+}
+
+/// A pty as one daemon hands it to the next: everything [`LivePty`] knows that isn't
+/// derived, plus the snapshot that rebuilds its model. See [`SessionHost::adopt`].
+pub struct Adopted {
+    pub id: PtyId,
+    pub pty: crate::Pty,
+    pub cwd: Option<PathBuf>,
+    pub spawned_at: SystemTime,
+    pub uuid: Option<String>,
+    pub last_activity: SystemTime,
+    pub last_input: SystemTime,
+    pub rows: u16,
+    pub cols: u16,
+    /// [`TermModel::snapshot`] bytes from the old daemon.
+    pub screen: Vec<u8>,
+}
+
+/// What [`LivePty::handoff_view`] reads off a frozen pty for the hand-off record.
+pub struct HandoffView {
+    pub master_fd: std::os::fd::RawFd,
+    pub child_pid: u32,
+    pub rows: u16,
+    pub cols: u16,
+    pub screen: Vec<u8>,
+    pub meta: MetaSnapshot,
+}
+
+impl LivePty {
+    /// The pump's gate, so a hand-off can freeze it.
+    pub fn gate(&self) -> &PumpGate {
+        &self.gate
+    }
+
+    /// What the next daemon needs to adopt this pty. Call with the pump frozen, so the
+    /// screen is exactly what was read.
+    pub fn handoff_view(&self) -> HandoffView {
+        let (rows, cols, screen) = {
+            let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let (rows, cols) = shared.model.size();
+            (rows, cols, shared.model.snapshot())
+        };
+        let meta = self.meta_snapshot();
+        let child_pid = self.child_pid();
+        let master_fd = self
+            .pty
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .master_fd();
+        HandoffView {
+            master_fd,
+            child_pid,
+            rows,
+            cols,
+            screen,
+            meta,
+        }
     }
 }
 

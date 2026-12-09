@@ -25,6 +25,7 @@
 //! - [`focus`] — `POST /api/focus`, deep-linking a session to the front of the app
 //! - [`feeds`] — `/api/feeds` and `/api/feeds/act`, the rail's "Needs you" section
 //! - [`host`] — the [`host::SessionHost`] pty registry; `paths` — tilde/normalize helpers
+//! - [`handoff`] — rolling updates: handing the live ptys to a new daemon
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,7 @@ pub mod feeds;
 pub mod focus;
 mod forest;
 pub mod graph;
+pub mod handoff;
 pub mod host;
 mod inspect;
 mod launcher;
@@ -187,6 +189,11 @@ pub struct AppState {
 /// pty. The eigenform terminal app is the root (`/`): served from `term_dir` when given,
 /// otherwise from the embedded build (feature `embed-assets`).
 pub fn app(config: Config) -> Router {
+    build(config).0
+}
+
+/// The router plus the state behind it, for [`run`], which needs the state to hand over.
+fn build(config: Config) -> (Router, AppState) {
     let mut router = Router::new()
         .route("/pty", get(pty::pty_ws))
         .route(
@@ -318,14 +325,101 @@ pub fn app(config: Config) -> Router {
         feeds: Arc::new(feeds::FeedHub::default()),
         outbox: Arc::new(outbox::OutboxGate::default()),
     };
-    router.with_state(state)
+    (router.with_state(state.clone()), state)
 }
 
-/// Bind `addr` and serve the app until the process is killed.
+/// Bind `addr` and serve the app until the process is killed, or until a successor
+/// takes over ([`handoff`]).
 pub async fn serve(addr: std::net::SocketAddr, config: Config) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app(config)).await?;
-    Ok(())
+    let listener = std::net::TcpListener::bind(addr)?;
+    run(listener, config, None).await
+}
+
+/// Take over from the daemon serving on `port`: its listener, its live sessions, its
+/// parked outboxes ([`handoff`]). Fails, leaving that daemon as it was, if there's none
+/// or it can't hand over.
+pub async fn take_over(port: u16, config: Config) -> anyhow::Result<()> {
+    let state_dir = config
+        .state_dir
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("a take-over needs the state dir"))?;
+    let path = handoff::socket_path(&state_dir, port);
+    let taken = tokio::task::spawn_blocking(move || handoff::take(&path)).await??;
+    run(taken.listener, config, Some(taken.inherited)).await
+}
+
+/// The serve loop. Serves on `listener` until a successor asks for a hand-off, then
+/// stops accepting, hands over, and exits; or, if the hand-off fails, serves again.
+async fn run(
+    listener: std::net::TcpListener,
+    config: Config,
+    inherited: Option<handoff::Inherited>,
+) -> anyhow::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let port = listener.local_addr()?.port();
+    let handoff_path = config
+        .state_dir
+        .as_deref()
+        .map(|d| handoff::socket_path(d, port));
+    let (router, state) = build(config);
+    let predecessor = inherited.map(|i| handoff::install(&state, i)).transpose()?;
+    listener.set_nonblocking(true)?;
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<handoff::Request>(1);
+    // Listen for a successor. After a take-over, only once the old daemon is gone:
+    // the socket path is still its until then.
+    let listen = move |path: Option<std::path::PathBuf>| {
+        if let Some(path) = path {
+            if let Err(e) = handoff::listen(&path, tx) {
+                eprintln!(
+                    "rolling updates are off: can't listen at {}: {e}",
+                    path.display()
+                );
+            }
+        }
+    };
+    match predecessor {
+        None => listen(handoff_path),
+        // Ack, and the old daemon exits. Connections that arrive before the accept
+        // loop below starts wait in the listener's backlog.
+        Some(conn) => {
+            tokio::task::spawn_blocking(move || {
+                handoff::ack_and_wait(conn);
+                listen(handoff_path);
+            });
+        }
+    }
+
+    loop {
+        let accept = tokio::net::TcpListener::from_std(listener.try_clone()?)?;
+        let serve = axum::serve(accept, router.clone());
+        let mut server = tokio::spawn(std::future::IntoFuture::into_future(serve));
+        tokio::select! {
+            done = &mut server => {
+                return match done {
+                    Ok(result) => result.map_err(Into::into),
+                    Err(e) => Err(anyhow::anyhow!("server task failed: {e}")),
+                };
+            }
+            Some(req) = rx.recv() => {
+                // Stop accepting: new connections queue in the backlog for whichever
+                // daemon serves next. Open ones (sockets, hooks) run on until we exit.
+                server.abort();
+                let _ = server.await;
+                let st = state.clone();
+                let fd = listener.as_raw_fd();
+                let handed = tokio::task::spawn_blocking(move || handoff::give(&st, fd, req))
+                    .await
+                    .unwrap_or(false);
+                if handed {
+                    // No destructors: dropping a spawned pty's writer types EOF into
+                    // its session, which now belongs to the new daemon.
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
 }
 
 /// `GET /api/health` — liveness + identity marker. The `eigenform` launcher probes this

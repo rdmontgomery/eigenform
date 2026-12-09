@@ -197,7 +197,7 @@ pub fn snapshot(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
 }
 
 /// A submitted outbox, validated against its own snapshot.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Parsed {
     pub title: String,
     pub brief: Option<String>,
@@ -267,7 +267,7 @@ pub fn submit_dir(command: &str, cwd: &str) -> Option<PathBuf> {
 // The registry
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     /// Waiting on the operator.
@@ -276,7 +276,7 @@ pub enum Status {
     Approved,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
     pub token: String,
@@ -316,7 +316,36 @@ pub struct OutboxGate {
     next: std::sync::atomic::AtomicU64,
 }
 
+/// Everything an [`OutboxGate`] holds, as one daemon hands it to the next.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Carried {
+    pub entries: Vec<Entry>,
+    pub wakes: HashMap<String, Vec<String>>,
+    pub next: u64,
+}
+
 impl OutboxGate {
+    /// A copy of the parked outboxes and queued messages, for a hand-off.
+    pub fn export(&self) -> Carried {
+        Carried {
+            entries: self.list(),
+            wakes: self
+                .wakes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            next: self.next.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    /// Take over what the previous daemon held.
+    pub fn import(&self, carried: Carried) {
+        *self.entries.lock().unwrap_or_else(PoisonError::into_inner) = carried.entries;
+        *self.wakes.lock().unwrap_or_else(PoisonError::into_inner) = carried.wakes;
+        self.next
+            .fetch_max(carried.next, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn list(&self) -> Vec<Entry> {
         self.entries
             .lock()
