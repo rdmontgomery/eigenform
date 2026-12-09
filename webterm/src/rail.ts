@@ -54,6 +54,8 @@ export interface RailDeps {
   hasOutbox?: (row: RosterRow) => boolean;
   /** Pin or unpin the row's session (the row's pin toggle, the preview's Pin button). */
   onTogglePin?: (row: RosterRow) => void;
+  /** True when an overstory tab holds the row's session (the preview says so). */
+  hasTab?: (row: RosterRow) => boolean;
 }
 
 export interface RailHandle {
@@ -181,6 +183,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     },
     onFork: (newUuid, text) => deps.onFork(newUuid, text),
     ...(deps.onTogglePin ? { onTogglePin: deps.onTogglePin, isPinned } : {}),
+    ...(deps.hasTab ? { hasTab: deps.hasTab } : {}),
   });
 
   /** Focus a row: mark it selected and float its preview. */
@@ -484,6 +487,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       }
       lastRows = rows;
       renderRail();
+      preview.refresh(); // a tab may have opened or closed on it
     },
     rows: () => lastRows,
     render: renderRail,

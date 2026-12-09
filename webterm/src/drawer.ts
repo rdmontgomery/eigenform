@@ -67,6 +67,7 @@ interface SessionPayload {
   branches: number;
   windowStart: number;
   exchanges: Exchange[];
+  model?: string | null;
 }
 
 async function fetchSession(uuid: string): Promise<SessionPayload | null> {
@@ -118,6 +119,9 @@ export interface DrawerActions {
    *  static snapshot (e.g. the forest preview float, which re-fetches on focus
    *  rather than tailing). */
   live?: boolean;
+  /** Called with each fetched payload, so a host can read its meta (the model) from
+   *  the drawer's fetch instead of downloading the transcript a second time. */
+  onLoad?: (session: { model?: string | null }) => void;
 }
 
 /**
@@ -839,6 +843,7 @@ export function mountDrawer(
     if (closed) return; // may have been closed while fetching
     if (session) {
       render(groupTurns(session.exchanges));
+      actions.onLoad?.(session);
     }
   }
 

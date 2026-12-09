@@ -1682,6 +1682,11 @@ export function mountShell(appEl: HTMLElement): void {
     {
       isActive: isActiveRow,
       onLaunch: launchRow,
+      // The tab launchRow would reuse (openTabWithQuery matches the same way).
+      hasTab: (row) => {
+        const id = row.ptyId ?? row.uuid;
+        return !!id && !!existingTab(tabs, id, { uuid: row.uuid, label: row.label });
+      },
       onFork: (newUuid, text) => {
         openTabWithQuery(`?session=${encodeURIComponent(newUuid)}`, {
           uuid: newUuid,
