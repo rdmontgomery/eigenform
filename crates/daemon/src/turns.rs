@@ -41,7 +41,7 @@ const EVENTS: [&str; 5] = [
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
 /// What the hooks have said about one spawned claude.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnState {
     /// At least one hook arrived: the hooks are installed and reaching us.
     pub seen: bool,
@@ -149,6 +149,18 @@ impl SessionTurns {
             h.finish()
         };
         format!("{:016x}{:016x}", word(1), word(2))
+    }
+
+    /// Restore a pty's binding and turn state handed over by the previous daemon. The
+    /// token is baked into that claude's `--settings`, so its hooks keep landing here.
+    pub fn restore(&self, pty: PtyId, token: String, state: Option<TurnState>) {
+        if let Some(state) = state {
+            self.by_token
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(token.clone(), state);
+        }
+        self.bind(pty, token);
     }
 
     /// Tie `token` to the pty spawned with it.

@@ -16,6 +16,10 @@ rust-embed   = { version = "8", optional = true, features = ["include-exclude"] 
 mime_guess   = { version = "2", optional = true }
 thiserror    = { workspace = true }
 portable-pty = { workspace = true }
+# Rolling updates (`handoff`): poll/select on a pty master, TIOCSWINSZ on an adopted
+# one, and SCM_RIGHTS to pass the fds to the next daemon.
+libc         = "0.2"
+nix          = { version = "0.28", default-features = false, features = ["socket", "uio"] }
 vt100        = { workspace = true }
 tokio        = { workspace = true }
 axum         = { workspace = true }

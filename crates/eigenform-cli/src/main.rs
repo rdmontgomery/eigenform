@@ -99,6 +99,23 @@ enum Cmd {
         /// (best-effort; a write failure never crashes or blocks the daemon)
         #[arg(long)]
         log_file: Option<PathBuf>,
+        /// take over from the daemon already running on --port: its listener and live
+        /// sessions move into this process, and it exits (`eigenform upgrade` uses this)
+        #[arg(long)]
+        take_over: bool,
+    },
+    /// update eigenform with Homebrew, then move the running daemon onto the new
+    /// version, keeping every session running (its ptys move across; nothing restarts)
+    Upgrade {
+        /// daemon port to upgrade
+        #[arg(long, default_value_t = DEFAULT_PORT)]
+        port: u16,
+        /// skip Homebrew: hand the daemon to this binary as it is (e.g. after `just install`)
+        #[arg(long)]
+        local: bool,
+        /// only hand over if the daemon runs another version (set after a brew upgrade)
+        #[arg(long, hide = true)]
+        if_newer: bool,
     },
     /// stop the running background daemon (and the sessions it hosts)
     Stop {
@@ -298,7 +315,13 @@ fn main() -> Result<()> {
             dev,
             open,
             log_file,
-        } => daemon(port, cmd, term, workspace, dev, open, log_file),
+            take_over,
+        } => daemon(port, cmd, term, workspace, dev, open, log_file, take_over),
+        Cmd::Upgrade {
+            port,
+            local,
+            if_newer,
+        } => upgrade(port, local, if_newer),
         Cmd::Stop { port } => stop(port),
         Cmd::Status { port } => status(port),
         Cmd::PlanGate { port } => {
@@ -670,6 +693,7 @@ fn surgery(action: SurgeryAction) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn daemon(
     port: u16,
     cmd: Option<String>,
@@ -678,6 +702,7 @@ fn daemon(
     dev: bool,
     open: bool,
     log_file: Option<PathBuf>,
+    take_over: bool,
 ) -> Result<()> {
     let cwd = env::current_dir().context("could not read current dir")?;
 
@@ -765,8 +790,12 @@ fn daemon(
     }
 
     let rt = tokio::runtime::Runtime::new().context("starting tokio runtime")?;
-    rt.block_on(eigenform_daemon::serve(addr, config))
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    let served = if take_over {
+        rt.block_on(eigenform_daemon::take_over(port, config))
+    } else {
+        rt.block_on(eigenform_daemon::serve(addr, config))
+    };
+    served.map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
 /// Health/identity of a running daemon, from `GET /api/health`.
@@ -803,15 +832,15 @@ fn health_probe(port: u16) -> Option<DaemonHealth> {
 fn launch(port: u16) -> Result<()> {
     let url = format!("http://127.0.0.1:{port}");
     if let Some(h) = health_probe(port) {
-        println!("eigenform → {url}  (already running) — opening browser");
         if h.version != eigenform_daemon::VERSION {
-            // An upgrade replaced the binary but the old daemon is still serving.
-            println!(
-                "  note: the running daemon is v{}, this eigenform is v{} — \
-                 `eigenform stop && eigenform` switches over (ends open sessions)",
-                h.version,
-                eigenform_daemon::VERSION
-            );
+            // An upgrade replaced the binary but the old daemon is still serving: move
+            // its sessions into this binary. If that fails the old one keeps serving.
+            if let Err(e) = hand_off_to_this(port) {
+                println!("  {e:#}");
+                println!("  still running v{} — opening it", h.version);
+            }
+        } else {
+            println!("eigenform → {url}  (already running) — opening browser");
         }
         open_browser(&url);
         return Ok(());
@@ -826,7 +855,7 @@ fn launch(port: u16) -> Result<()> {
         ),
     }
 
-    spawn_detached_daemon(port)?;
+    spawn_detached_daemon(port, false)?;
 
     // Wait for the child to bind + answer (an embedded binary boots fast; allow ~6s).
     let healthy = (0..30).find_map(|_| {
@@ -849,10 +878,11 @@ fn launch(port: u16) -> Result<()> {
     }
 }
 
-/// Spawn `eigenform daemon --port <port>` fully detached: its own process group, stdio
-/// redirected to a log file, no controlling terminal. The parent returns at once and the
-/// daemon (plus the sessions it hosts) outlives the launching shell.
-fn spawn_detached_daemon(port: u16) -> Result<()> {
+/// Spawn `eigenform daemon --port <port>` (plus `--take-over` for an upgrade) fully
+/// detached: its own process group, stdio redirected to a log file, no controlling
+/// terminal. The daemon (plus the sessions it hosts) outlives the launching shell; the
+/// handle is for an upgrade to notice the new daemon dying before it took over.
+fn spawn_detached_daemon(port: u16, take_over: bool) -> Result<std::process::Child> {
     let exe = std::env::current_exe().context("could not find the eigenform binary")?;
     let log_path = daemon_log_path()?;
     if let Some(parent) = log_path.parent() {
@@ -869,6 +899,9 @@ fn spawn_detached_daemon(port: u16) -> Result<()> {
 
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon").arg("--port").arg(port.to_string());
+    if take_over {
+        cmd.arg("--take-over");
+    }
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::from(log));
     cmd.stderr(std::process::Stdio::from(log_err));
@@ -879,9 +912,151 @@ fn spawn_detached_daemon(port: u16) -> Result<()> {
         // (SIGHUP to the shell's foreground group) doesn't reach the daemon.
         cmd.process_group(0);
     }
-    cmd.spawn()
-        .context("could not start the background daemon")?;
-    Ok(())
+    cmd.spawn().context("could not start the background daemon")
+}
+
+/// `eigenform upgrade` — `brew upgrade eigenform`, then a rolling update onto the result.
+///
+/// The process running this is the old binary, so after brew it execs the new one (via
+/// the keg-independent `opt/eigenform` link) to do the hand-off. Without `--local`, a
+/// binary that isn't a Homebrew install skips brew and hands over to itself.
+fn upgrade(port: u16, local: bool, if_newer: bool) -> Result<()> {
+    if !local {
+        match brew_prefix() {
+            Some(prefix) => {
+                let brew = prefix.join("bin/brew");
+                println!("eigenform → brew upgrade eigenform");
+                let status = std::process::Command::new(&brew)
+                    .args(["upgrade", "eigenform"])
+                    .status()
+                    .with_context(|| format!("could not run {}", brew.display()))?;
+                anyhow::ensure!(
+                    status.success(),
+                    "`brew upgrade eigenform` failed ({status}); the daemon is untouched"
+                );
+                let fresh = prefix.join("opt/eigenform/bin/eigenform");
+                use std::os::unix::process::CommandExt;
+                let err = std::process::Command::new(&fresh)
+                    .args(["upgrade", "--local", "--if-newer", "--port"])
+                    .arg(port.to_string())
+                    .exec(); // only returns on failure
+                anyhow::bail!("could not run the upgraded {}: {err}", fresh.display());
+            }
+            None => println!(
+                "eigenform → not a Homebrew install ({}); handing the daemon to it as is",
+                std::env::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            ),
+        }
+    }
+    let Some(running) = health_probe(port) else {
+        let installed = if if_newer {
+            format!("v{} installed; ", eigenform_daemon::VERSION)
+        } else {
+            String::new()
+        };
+        println!(
+            "eigenform → {installed}no daemon running on port {port} (`eigenform` starts one)"
+        );
+        return Ok(());
+    };
+    if if_newer && running.version == eigenform_daemon::VERSION {
+        println!(
+            "eigenform → the daemon already runs v{} (pid {})",
+            running.version, running.pid
+        );
+        return Ok(());
+    }
+    hand_off_to_this(port)
+}
+
+/// The Homebrew prefix this binary was installed under, if it was: brew runs it from
+/// `<prefix>/Cellar/eigenform/<version>/bin/eigenform` (through a symlink on PATH, which
+/// `current_exe` resolves).
+fn brew_prefix() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let mut prefix = exe.as_path();
+    loop {
+        prefix = prefix.parent()?;
+        if prefix.file_name()? == "Cellar" {
+            let prefix = prefix.parent()?.to_path_buf();
+            let in_keg = exe.strip_prefix(prefix.join("Cellar/eigenform")).is_ok();
+            return (in_keg && prefix.join("bin/brew").is_file()).then_some(prefix);
+        }
+    }
+}
+
+/// A rolling update onto this binary. Start it as a new daemon that takes over from the
+/// running one: the listener and every live pty move across, open tabs reconnect to the
+/// same sessions, and nothing in them restarts. If the new daemon can't take over, the
+/// old one keeps serving as if nothing happened.
+fn hand_off_to_this(port: u16) -> Result<()> {
+    let Some(old) = health_probe(port) else {
+        anyhow::bail!("no daemon running on port {port} — `eigenform` starts one");
+    };
+    let mut child = spawn_detached_daemon(port, true)?;
+    let new_pid = child.id();
+    for _ in 0..150 {
+        if let Some(status) = child.try_wait().ok().flatten() {
+            anyhow::bail!(
+                "the new daemon exited ({status}) before taking over; v{} is still serving. \
+                 Last log lines:\n{}",
+                old.version,
+                log_tail(8)
+            );
+        }
+        if let Some(h) = health_probe(port) {
+            if h.pid == new_pid {
+                let carried = live_pty_count(port);
+                println!(
+                    "eigenform → upgraded v{} (pid {}) → v{} (pid {}){}",
+                    old.version,
+                    old.pid,
+                    h.version,
+                    h.pid,
+                    carried
+                        .map(|n| format!(", {n} session(s) carried over"))
+                        .unwrap_or_default()
+                );
+                return Ok(());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    anyhow::bail!(
+        "the new daemon (pid {new_pid}) didn't take over within 30s — see {}",
+        daemon_log_path()?.display()
+    )
+}
+
+/// How many ptys the daemon on `port` holds, for the upgrade's one-line report.
+fn live_pty_count(port: u16) -> Option<usize> {
+    let url = format!("http://127.0.0.1:{port}/api/pty");
+    let v: serde_json::Value = ureq::get(&url)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_millis(1000)))
+        .build()
+        .call()
+        .ok()?
+        .body_mut()
+        .read_json()
+        .ok()?;
+    v.as_array().map(Vec::len)
+}
+
+/// The last `n` lines of the daemon log, indented, for an error message.
+fn log_tail(n: usize) -> String {
+    let text = daemon_log_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| format!("    {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn daemon_log_path() -> Result<PathBuf> {
