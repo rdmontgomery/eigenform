@@ -1,7 +1,7 @@
 // Tests for side-panel.ts — which view the slot opens on, and its one width.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadSideState, loadSideWidth, sideWidthFromPointer, SIDE_DEFAULT_W, SIDE_MAX_W, SIDE_MIN_W } from "./side-panel.ts";
+import { loadSideState, loadSideWidth, sideWidthFromPointer, viewOnSwitch, SIDE_DEFAULT_W, SIDE_MAX_W, SIDE_MIN_W } from "./side-panel.ts";
 
 const from = (o: Record<string, string>) => (k: string) => o[k] ?? null;
 
@@ -31,4 +31,10 @@ test("sideWidthFromPointer: grows left from the right edge, clamped and rounded"
   assert.equal(sideWidthFromPointer(599.4, 1000), 401);
   assert.equal(sideWidthFromPointer(995, 1000), SIDE_MIN_W);
   assert.equal(sideWidthFromPointer(-9999, 1000), SIDE_MAX_W);
+});
+
+test("viewOnSwitch: a session comes back to its own view; one that never had one opens on Inspect", () => {
+  assert.equal(viewOnSwitch(undefined), "inspect");
+  assert.equal(viewOnSwitch({ view: "peek", peek: { url: "u" } }), "peek");
+  assert.equal(viewOnSwitch({ view: "artifact", peek: null }), "artifact");
 });

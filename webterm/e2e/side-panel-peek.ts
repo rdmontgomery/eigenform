@@ -17,6 +17,8 @@ const ORIGIN = "http://eigenform.test";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const UUID = "0000aaaa-0000-4000-8000-000000000002";
+/** A second session that never read a PR. */
+const UUID2 = "0000aaaa-0000-4000-8000-000000000003";
 const PR = "https://github.com/acme/app/pull/56";
 const FOREST = [
   {
@@ -24,6 +26,16 @@ const FOREST = [
     title: "login fix",
     peer: null,
     cwd: "/srv/app",
+    recency: new Date().toISOString(),
+    live: false,
+    state: "idle",
+    spark: [],
+  },
+  {
+    uuid: UUID2,
+    title: "docs pass",
+    peer: null,
+    cwd: "/srv/docs",
     recency: new Date().toISOString(),
     live: false,
     state: "idle",
@@ -120,6 +132,7 @@ before(async () => {
     "/api/plan-reviews": [],
     "/api/pins": [],
     [`/api/session/${UUID}/json`]: { exchanges: EXCHANGES },
+    [`/api/session/${UUID2}/json`]: { exchanges: [] },
   };
 
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
@@ -146,15 +159,22 @@ before(async () => {
     return route.fulfill({ status: 404, body: "" });
   });
   await context.routeWebSocket(/\/pty/, () => {});
-  await context.addInitScript((uuid) => {
+  await context.addInitScript(([uuid, uuid2]) => {
     if (window.top !== window) return; // the artifact pane's sandboxed frames
     if (sessionStorage.getItem("seeded")) return;
     sessionStorage.setItem("seeded", "1");
-    localStorage.setItem("eigenform:term:tabs:v1", JSON.stringify([{ uuid, label: "login fix", cwd: "/srv/app" }]));
+    // Restore activates each tab in turn: "login fix" last, so it's the active one.
+    localStorage.setItem(
+      "eigenform:term:tabs:v1",
+      JSON.stringify([
+        { uuid: uuid2, label: "docs pass", cwd: "/srv/docs" },
+        { uuid, label: "login fix", cwd: "/srv/app" },
+      ]),
+    );
     // The old layout had both panes open: the artifact pane wins the slot.
     localStorage.setItem("eigenform:term:drawer:v1", "1");
     localStorage.setItem("eigenform:term:artifact:v1", "1");
-  }, UUID);
+  }, [UUID, UUID2]);
 
   page = await context.newPage();
   page.on("pageerror", (e) => console.error("page error:", e));
@@ -249,4 +269,19 @@ test("a Jira link with no CLI configured says how to set one up", async () => {
   assert.match((await page.locator(".peek-empty p").textContent()) ?? "", /LOGIN-7.*peek\.json/);
   assert.match((await page.locator(".peek-text").first().textContent()) ?? "", /"browse": "https:\/\/acme\.atlassian\.net\/browse\/\{key\}"/);
   assert.deepEqual(popups, []);
+});
+
+test("the view is per session: a new one opens on Inspect, each comes back to its own", async () => {
+  const on = () => page.locator(".side-tab--on").textContent();
+  assert.equal(await on(), "LOGIN-7");
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  assert.equal(await on(), "Inspect", "a session that never had a view opens on Inspect");
+  assert.equal(await visible(".peek-host"), false);
+  assert.equal(await page.locator(".side-tab", { hasText: "PR" }).count(), 1, "and its PR tab names no one else's PR");
+  await page.locator(".side-tab", { hasText: "Artifact" }).click();
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  assert.equal(await on(), "LOGIN-7", "back to the ticket it was reading");
+  assert.equal(await visible(".peek-host"), true);
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  assert.equal(await on(), "Artifact");
 });

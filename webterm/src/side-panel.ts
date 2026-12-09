@@ -71,6 +71,20 @@ export function loadSideWidth(get: (k: string) => string | null, view: SideView)
   return SIDE_DEFAULT_W;
 }
 
+/** What one session last had in the panel: its view, and the PR / ticket it read. The
+ *  open/closed state and the width stay global; the view and the PR are per session,
+ *  so a PR read for one session doesn't follow you into another. */
+export interface SideMemo<P> {
+  view: SideView;
+  peek: P | null;
+}
+
+/** The view to show on switching to a session: the one it had last, or Inspect for a
+ *  session that never had one (the PR view in particular is about some other session). */
+export function viewOnSwitch<P>(memo: SideMemo<P> | undefined): SideView {
+  return memo?.view ?? "inspect";
+}
+
 /** Is `view` the one showing? */
 export function showing(s: SideState, view: SideView): boolean {
   return s.open && s.view === view;
