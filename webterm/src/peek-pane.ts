@@ -27,14 +27,24 @@ import {
 const LS_PEEK_RECENT = "eigenform:term:peek-recent:v1";
 const RECENT_MAX = 12;
 const POLL_MS = 60_000;
+/** How many read PRs / tickets stay rendered-ready for an instant switch back. */
+const CACHE_MAX = 24;
+
+/** The last good read of one PR or ticket, and where it was scrolled to. */
+interface Cached {
+  data: { kind: "pr"; view: PrView } | { kind: "ticket"; view: TicketView };
+  fetchedAt: string;
+  scroll: number;
+}
 
 export interface PeekPaneHandle {
   el: HTMLElement;
   /** Shown or hidden by the side panel. Hidden stops the polling. */
   setOpen(open: boolean): void;
   isOpen(): boolean;
-  /** Show a PR or ticket (also remembers it in the recent list). */
-  show(target: PeekTarget): void;
+  /** Show a PR or ticket (also remembers it in the recent list); null shows nothing:
+   *  the empty state, with the recent list still in the picker. */
+  show(target: PeekTarget | null): void;
   current(): PeekTarget | null;
   /** The last status read for a PR, if this pane has read it. */
   lastStatus(url: string): PrStatus | null;
@@ -137,6 +147,25 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
   let timer: ReturnType<typeof setInterval> | null = null;
   let fetchedAt: string | null = null;
   const statuses = new Map<string, PrStatus>();
+  /** Last good reads, oldest first (a Map keeps insertion order: re-set = most recent). */
+  const cache = new Map<string, Cached>();
+  function cachePut(id: string, c: Cached) {
+    cache.delete(id);
+    cache.set(id, c);
+    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+  }
+  /** Paint a cached read at once, no spinner; the caller's load() refreshes it quietly. */
+  function paintCached(t: PeekTarget): boolean {
+    const c = cache.get(targetId(t));
+    if (!c) return false;
+    if (c.data.kind === "pr") renderPr(c.data.view, []);
+    else renderTicket(c.data.view);
+    body.dataset.shown = targetId(t);
+    body.scrollTop = c.scroll;
+    fetchedAt = c.fetchedAt;
+    renderStamp();
+    return true;
+  }
 
 
   reload.addEventListener("click", () => void load(true));
@@ -167,13 +196,20 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
       return;
     }
     picker.disabled = false;
+    if (!target) {
+      const o = el("option");
+      o.value = "";
+      o.textContent = "Recently peeked…";
+      o.disabled = true;
+      picker.append(o);
+    }
     for (const r of recent) {
       const o = el("option");
       o.value = targetId(r);
       o.textContent = r.label;
       picker.append(o);
     }
-    if (target) picker.value = targetId(target);
+    picker.value = target ? targetId(target) : "";
   }
 
   function renderStamp() {
@@ -203,7 +239,9 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
 
   async function load(force = false) {
     if (!target) {
-      empty("Click a pull request or Jira link (in the rail's Links, the terminal or a transcript) to read it here.");
+      empty(
+        "Nothing read here for this session yet. Click a pull request or Jira link (in the rail's Links, the terminal or a transcript), or pick a recent one above.",
+      );
       return;
     }
     const t = target;
@@ -234,19 +272,22 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
     }
     const sameTarget = body.dataset.shown === targetId(t);
     const scroll = sameTarget ? body.scrollTop : 0;
+    fetchedAt = (data as { fetchedAt?: string }).fetchedAt ?? new Date().toISOString();
     if (t.kind === "pr") {
       const view = data as PrView;
       const prev = statuses.get(t.url) ?? null;
       const changes = statusChanges(prev, view);
       statuses.set(t.url, view);
       deps.onStatus(t.url, view);
+      // A quiet refresh after a switch back flashes what changed while you were away.
       renderPr(view, sameTarget ? changes : []);
+      cachePut(targetId(t), { data: { kind: "pr", view }, fetchedAt, scroll });
     } else {
       renderTicket(data as TicketView);
+      cachePut(targetId(t), { data: { kind: "ticket", view: data as TicketView }, fetchedAt, scroll });
     }
     body.dataset.shown = targetId(t);
     body.scrollTop = scroll;
-    fetchedAt = (data as { fetchedAt?: string }).fetchedAt ?? new Date().toISOString();
     renderStamp();
   }
 
@@ -470,18 +511,23 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
     if (open && document.visibilityState === "visible") void load();
   });
 
-  function show(t: PeekTarget) {
-    const changed = !target || targetId(target) !== targetId(t);
+  function show(t: PeekTarget | null) {
+    const changed = (target ? targetId(target) : null) !== (t ? targetId(t) : null);
+    // Leaving a read: keep where it was scrolled, for the switch back.
+    const leaving = target && body.dataset.shown === targetId(target) ? cache.get(targetId(target)) : undefined;
+    if (changed && leaving && open) leaving.scroll = body.scrollTop;
     target = t;
-    remember(t);
+    if (t) remember(t);
     renderPicker();
-    if (changed) {
+    // Changed to something read before: paint it now and refresh it quietly behind.
+    const instant = changed && t !== null && paintCached(t);
+    if (changed && !instant) {
       fetchedAt = null;
       renderStamp();
       body.innerHTML = "";
       delete body.dataset.shown;
     }
-    if (open) void load(changed);
+    if (open) void load(changed && !instant);
   }
 
   renderPicker();
@@ -490,8 +536,12 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
     el: host,
     setOpen(next) {
       if (next === open) return;
+      // A hidden element reads and keeps no scroll: save it going out, restore it coming in.
+      const c = target && body.dataset.shown === targetId(target) ? cache.get(targetId(target)) : undefined;
+      if (c && open) c.scroll = body.scrollTop;
       open = next;
       host.style.display = open ? "flex" : "none";
+      if (c && open) body.scrollTop = c.scroll;
       if (open) {
         void load();
         startPolling();

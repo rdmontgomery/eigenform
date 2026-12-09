@@ -17,6 +17,8 @@ const ORIGIN = "http://eigenform.test";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const UUID = "0000aaaa-0000-4000-8000-000000000002";
+/** A second session that never read a PR. */
+const UUID2 = "0000aaaa-0000-4000-8000-000000000003";
 const PR = "https://github.com/acme/app/pull/56";
 const FOREST = [
   {
@@ -24,6 +26,16 @@ const FOREST = [
     title: "login fix",
     peer: null,
     cwd: "/srv/app",
+    recency: new Date().toISOString(),
+    live: false,
+    state: "idle",
+    spark: [],
+  },
+  {
+    uuid: UUID2,
+    title: "docs pass",
+    peer: null,
+    cwd: "/srv/docs",
     recency: new Date().toISOString(),
     live: false,
     state: "idle",
@@ -53,6 +65,9 @@ const checks = {
   ],
 };
 let decision = "REVIEW_REQUIRED";
+/** While set, PR reads wait on it: shows what paints before the daemon answers. */
+let prGate: Promise<void> | null = null;
+let prReads = 0;
 function prView() {
   const approved = decision === "APPROVED";
   return {
@@ -120,11 +135,12 @@ before(async () => {
     "/api/plan-reviews": [],
     "/api/pins": [],
     [`/api/session/${UUID}/json`]: { exchanges: EXCHANGES },
+    [`/api/session/${UUID2}/json`]: { exchanges: [] },
   };
 
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const context = await browser.newContext({ viewport: { width: 1440, height: 860 } });
-  await context.route("**/*", (route) => {
+  await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) {
       if (/github\.com|atlassian\.net/.test(url.hostname)) popups.push(url.href);
@@ -132,6 +148,8 @@ before(async () => {
     }
     if (url.pathname === "/api/peek/pr") {
       assert.equal(url.searchParams.get("url"), PR);
+      prReads++;
+      if (prGate) await prGate;
       return route.fulfill({ json: prView() });
     }
     if (url.pathname === "/api/peek/ticket") {
@@ -146,15 +164,22 @@ before(async () => {
     return route.fulfill({ status: 404, body: "" });
   });
   await context.routeWebSocket(/\/pty/, () => {});
-  await context.addInitScript((uuid) => {
+  await context.addInitScript(([uuid, uuid2]) => {
     if (window.top !== window) return; // the artifact pane's sandboxed frames
     if (sessionStorage.getItem("seeded")) return;
     sessionStorage.setItem("seeded", "1");
-    localStorage.setItem("eigenform:term:tabs:v1", JSON.stringify([{ uuid, label: "login fix", cwd: "/srv/app" }]));
+    // Restore activates each tab in turn: "login fix" last, so it's the active one.
+    localStorage.setItem(
+      "eigenform:term:tabs:v1",
+      JSON.stringify([
+        { uuid: uuid2, label: "docs pass", cwd: "/srv/docs" },
+        { uuid, label: "login fix", cwd: "/srv/app" },
+      ]),
+    );
     // The old layout had both panes open: the artifact pane wins the slot.
     localStorage.setItem("eigenform:term:drawer:v1", "1");
     localStorage.setItem("eigenform:term:artifact:v1", "1");
-  }, UUID);
+  }, [UUID, UUID2]);
 
   page = await context.newPage();
   page.on("pageerror", (e) => console.error("page error:", e));
@@ -249,4 +274,58 @@ test("a Jira link with no CLI configured says how to set one up", async () => {
   assert.match((await page.locator(".peek-empty p").textContent()) ?? "", /LOGIN-7.*peek\.json/);
   assert.match((await page.locator(".peek-text").first().textContent()) ?? "", /"browse": "https:\/\/acme\.atlassian\.net\/browse\/\{key\}"/);
   assert.deepEqual(popups, []);
+});
+
+test("the view is per session: a new one opens on Inspect, each comes back to its own", async () => {
+  const on = () => page.locator(".side-tab--on").textContent();
+  assert.equal(await on(), "LOGIN-7");
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  assert.equal(await on(), "Inspect", "a session that never had a view opens on Inspect");
+  assert.equal(await visible(".peek-host"), false);
+  assert.equal(await page.locator(".side-tab", { hasText: "PR" }).count(), 1, "and its PR tab names no one else's PR");
+  await page.locator(".side-tab", { hasText: "PR" }).click();
+  assert.match((await page.locator(".peek-empty").textContent()) ?? "", /Nothing read here for this session yet/);
+  assert.equal(await page.locator(".peek-title").count(), 0);
+  await page.locator(".side-tab", { hasText: "Artifact" }).click();
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  assert.equal(await on(), "LOGIN-7", "back to the ticket it was reading");
+  assert.equal(await visible(".peek-host"), true);
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  assert.equal(await on(), "Artifact");
+});
+
+test("each tab's view survives a reload", async () => {
+  const on = () => page.locator(".side-tab--on").textContent();
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  await page.reload();
+  await page.waitForSelector(".side-panel .side-tab--on");
+  assert.equal(await on(), "LOGIN-7");
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  assert.equal(await on(), "Artifact");
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  assert.equal(await on(), "LOGIN-7");
+});
+
+test("switching back paints the PR it had at once, then refreshes it quietly", async () => {
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  await page.locator(".rail-link-row", { hasText: "app#56" }).click();
+  await page.waitForSelector(".peek-title");
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  await page.locator(".side-tab", { hasText: "PR" }).click();
+  await page.waitForSelector(".peek-empty");
+
+  let release!: () => void;
+  prGate = new Promise((r) => (release = r));
+  decision = "CHANGES_REQUESTED"; // changed while you were away
+  const before = prReads;
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  // The daemon hasn't answered, and the PR is already there: no blank, no spinner.
+  assert.equal(await page.locator(".peek-title").textContent(), "Fix the login redirect loop");
+  assert.equal(await page.locator(".peek-body--loading").count(), 0);
+  for (let i = 0; i < 50 && prReads <= before; i++) await page.waitForTimeout(20);
+  assert.ok(prReads > before, "a refresh went out behind it");
+  release();
+  prGate = null;
+  await page.waitForSelector(".peek-flash");
+  assert.match((await page.locator(".peek-flash").textContent()) ?? "", /→ Changes requested/);
 });

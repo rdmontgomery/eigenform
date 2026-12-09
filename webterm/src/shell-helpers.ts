@@ -7,6 +7,8 @@
  */
 
 import type { PtyInfo } from "./types.ts";
+import type { PeekTarget } from "./peek.ts";
+import type { SideMemo } from "./side-panel.ts";
 
 // ---------------------------------------------------------------------------
 // relativeRecency
@@ -164,6 +166,9 @@ export interface TabDescriptor {
    * send so a reconnect can't re-inject it.
    */
   seedInput?: string;
+  /** The side panel view (and PR / ticket) this tab had last. Saved with the tab,
+   *  so a reload brings each tab back to its own view (side-panel.ts viewOnSwitch). */
+  side?: SideMemo<PeekTarget>;
 }
 
 /** The outcome of reconciling a saved tab against current live ptys. */
