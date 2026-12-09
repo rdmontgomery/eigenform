@@ -15,26 +15,14 @@ cat <<RUBY
 class Eigenform < Formula
   desc "Control surface over Claude Code sessions"
   homepage "https://github.com/$repo"
+  url "$base/eigenform-aarch64-apple-darwin.tar.gz"
   version "$version"
+  sha256 "$(sha aarch64-apple-darwin)"
   license any_of: ["MIT", "Apache-2.0"]
 
-  on_macos do
-    on_arm do
-      url "$base/eigenform-aarch64-apple-darwin.tar.gz"
-      sha256 "$(sha aarch64-apple-darwin)"
-    end
-    on_intel do
-      url "$base/eigenform-x86_64-apple-darwin.tar.gz"
-      sha256 "$(sha x86_64-apple-darwin)"
-    end
-  end
-
-  on_linux do
-    on_intel do
-      url "$base/eigenform-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "$(sha x86_64-unknown-linux-gnu)"
-    end
-  end
+  # Apple silicon only: the one build the release workflow makes.
+  depends_on arch: :arm64
+  depends_on :macos
 
   def install
     bin.install "eigenform"

@@ -1,8 +1,15 @@
 name: Release
 
-# Every green CI run on main cuts a release: v0.1.<commit count>, prebuilt binaries for
-# macOS (arm + intel) and Linux x86_64, then the Homebrew formula in
+# Every green CI run on main cuts a release: v0.1.<commit count>, a prebuilt binary for
+# Apple silicon (aarch64-apple-darwin), then the Homebrew formula in
 # rdmontgomery/homebrew-eigenform is regenerated so `brew upgrade eigenform` picks it up.
+#
+# The build takes about a minute; a release's wall time is the wait for a GitHub-hosted
+# macOS runner, which can run to tens of minutes. So it's one macOS job, not one per
+# target, and the runner it asks for is a repository variable: set MACOS_RUNNER (Settings
+# → Secrets and variables → Actions → Variables) to move it to another pool without a
+# code change, e.g. `macos-latest-xlarge` (a larger runner: its own, shorter queue, but
+# billed per minute even on a public repo). Unset, it's `macos-latest`.
 on:
   workflow_run:
     workflows: [CI]
@@ -51,21 +58,14 @@ jobs:
   build:
     needs: version
     if: needs.version.outputs.skip == 'false'
-    strategy:
-      fail-fast: true
-      matrix:
-        # Both macOS targets build on the arm64 runner (x86_64 cross-compiles). Not
-        # pinned to a version: a pinned image gets retired out from under us (macos-14
-        # was, Nov 2026: jobs cancelled at start, no release cut). The toolchain is
-        # installed fresh each run, so image drift doesn't change what we build.
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-    runs-on: ${{ matrix.os }}
+    # Not pinned to a version: a pinned image gets retired out from under us (macos-14
+    # was, Nov 2026: jobs cancelled at start, no release cut). The toolchain is installed
+    # fresh each run, so image drift doesn't change what we build.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    # Counts from when a runner picks the job up, not the queue: a hung build, not a slow line.
+    timeout-minutes: 20
+    env:
+      TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,23 +83,30 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: aarch64-apple-darwin
       - name: build eigenform
         env:
           EIGENFORM_VERSION: ${{ needs.version.outputs.version }}
-        run: cargo build --release --locked -p eigenform-cli --features embed-assets --target ${{ matrix.target }}
+        run: cargo build --release --locked -p eigenform-cli --features embed-assets --target "$TARGET"
+      # Built natively on arm64, so the binary can run right here: one that can't print
+      # its version doesn't ship.
+      - name: smoke test
+        run: |
+          out=$("target/$TARGET/release/eigenform" --version)
+          echo "$out"
+          case "$out" in *"${{ needs.version.outputs.version }}"*) ;; *) echo "::error::unexpected version: $out"; exit 1 ;; esac
       - name: package
         run: |
-          name="eigenform-${{ matrix.target }}.tar.gz"
-          tar -C "target/${{ matrix.target }}/release" -czf "$name" eigenform
+          name="eigenform-$TARGET.tar.gz"
+          tar -C "target/$TARGET/release" -czf "$name" eigenform
           shasum -a 256 "$name" > "$name.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: eigenform-${{ matrix.target }}
-          path: eigenform-${{ matrix.target }}.tar.gz*
+          name: eigenform-aarch64-apple-darwin
+          path: eigenform-aarch64-apple-darwin.tar.gz*
 
   publish:
     needs: [version, build]
