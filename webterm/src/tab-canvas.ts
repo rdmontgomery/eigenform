@@ -77,6 +77,15 @@ interface Heading extends Pt {
   why?: string;
 }
 
+/** One card's element and the parts render() updates in place. */
+interface CardView {
+  card: HTMLElement;
+  n: HTMLElement;
+  dot: HTMLElement;
+  label: HTMLElement;
+  sub: HTMLElement;
+}
+
 interface Suggestion {
   groups: { name: string; why?: string; ids: string[] }[];
   note: string;
@@ -174,6 +183,7 @@ export function mountTabCanvas(deps: {
 
   let cards: CanvasCard[] = [];
   const cardEls = new Map<string, HTMLElement>(); // key → element
+  const cardViews = new Map<string, CardView>();
 
   function save() {
     try {
@@ -227,53 +237,84 @@ export function mountTabCanvas(deps: {
     save();
   }
 
+  /**
+   * Draw the cards, reusing each one's element by key. The strip re-renders on every
+   * roster poll (3s) and calls refresh(); rebuilding the cards then would swap the
+   * node under the pointer, so a double-click that straddles a poll would land on
+   * two different elements and open nothing.
+   */
   function render() {
-    world.replaceChildren();
-    cardEls.clear();
-    for (const h of heads) {
+    for (const h of world.querySelectorAll(".tab-canvas-head")) h.remove();
+    const heading = heads.map((h) => {
       const head = el("div", "tab-canvas-head");
       head.textContent = h.text;
       if (h.why) head.title = h.why;
       head.style.left = `${h.x}px`;
       head.style.top = `${h.y}px`;
       head.style.width = `${CARD_W}px`;
-      world.append(head);
-    }
-    cards.forEach((c, i) => {
-      const p = pos[c.key]!;
-      const card = el("div", "tab-canvas-card");
-      if (c.active) card.classList.add("tab-canvas-card--active");
-      if (selected.has(c.key)) card.classList.add("tab-canvas-card--selected");
-      card.dataset.key = c.key;
-      card.style.setProperty("--tab-ink", c.ink);
-      card.style.left = `${p.x}px`;
-      card.style.top = `${p.y}px`;
-      card.style.width = `${CARD_W}px`;
-      card.style.height = `${CARD_H}px`;
-      const n = el("span", "tab-canvas-n");
-      n.textContent = String(i + 1);
-      n.title = `Tab ${i + 1} in the strip`;
-      const dot = el("span", c.dot);
-      dot.title = c.dotTitle;
-      const text = el("span", "tab-canvas-text");
-      const label = el("span", "tab-canvas-label");
-      label.textContent = c.label;
-      text.append(label);
-      if (c.sub) {
-        const sub = el("span", "tab-canvas-sub");
-        sub.textContent = c.sub;
-        text.append(sub);
-      }
-      card.title = [c.label, c.sub].filter(Boolean).join("\n");
-      card.append(n, dot, text);
-      card.addEventListener("pointerdown", (e) => startCardDrag(e, c));
-      card.addEventListener("dblclick", () => {
-        close();
-        deps.activate(c.id);
-      });
-      world.append(card);
-      cardEls.set(c.key, card);
+      return head;
     });
+    world.prepend(...heading);
+
+    const keys = new Set(cards.map((c) => c.key));
+    for (const [k, v] of cardViews) {
+      if (keys.has(k)) continue;
+      v.card.remove();
+      cardViews.delete(k);
+      cardEls.delete(k);
+    }
+    let prev: Element | null = heading[heading.length - 1] ?? null;
+    cards.forEach((c, i) => {
+      const v = cardViews.get(c.key) ?? makeCard(c.key);
+      const p = pos[c.key]!;
+      v.card.classList.toggle("tab-canvas-card--active", c.active);
+      v.card.classList.toggle("tab-canvas-card--selected", selected.has(c.key));
+      v.card.style.setProperty("--tab-ink", c.ink);
+      v.card.style.left = `${p.x}px`;
+      v.card.style.top = `${p.y}px`;
+      v.card.title = [c.label, c.sub].filter(Boolean).join("\n");
+      v.n.textContent = String(i + 1);
+      v.n.title = `Tab ${i + 1} in the strip`;
+      v.dot.className = c.dot;
+      v.dot.title = c.dotTitle;
+      v.label.textContent = c.label;
+      v.sub.textContent = c.sub ?? "";
+      v.sub.hidden = !c.sub;
+      // Keep the DOM in strip order (it sets which card paints on top), moving a card
+      // only when it is out of place.
+      const want = prev ? prev.nextElementSibling : world.firstElementChild;
+      if (want !== v.card) prev ? prev.after(v.card) : world.prepend(v.card);
+      prev = v.card;
+    });
+  }
+
+  function makeCard(key: string): CardView {
+    const card = el("div", "tab-canvas-card");
+    card.dataset.key = key;
+    card.style.width = `${CARD_W}px`;
+    card.style.height = `${CARD_H}px`;
+    const n = el("span", "tab-canvas-n");
+    const dot = el("span");
+    const text = el("span", "tab-canvas-text");
+    const label = el("span", "tab-canvas-label");
+    const sub = el("span", "tab-canvas-sub");
+    text.append(label, sub);
+    card.append(n, dot, text);
+    const current = () => cards.find((c) => c.key === key);
+    card.addEventListener("pointerdown", (e) => {
+      const c = current();
+      if (c) startCardDrag(e, c);
+    });
+    card.addEventListener("dblclick", () => {
+      const c = current();
+      if (!c) return;
+      close();
+      deps.activate(c.id);
+    });
+    const v = { card, n, dot, label, sub };
+    cardViews.set(key, v);
+    cardEls.set(key, card);
+    return v;
   }
 
   function refresh() {

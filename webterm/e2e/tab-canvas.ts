@@ -142,6 +142,14 @@ test("the canvas opens with one card per tab, in strip order", async () => {
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/canvas-open.png` });
 });
 
+test("a roster poll updates the cards in place instead of replacing them", async () => {
+  const card = await page.$(`.tab-canvas-card:has-text("gamma")`);
+  // The strip rebuilds its tabs on every roster poll (3s) and refreshes the canvas last.
+  const tab = await page.$(".tab");
+  await page.waitForFunction((t) => !t!.isConnected, tab, { timeout: 5000 });
+  assert.equal(await card!.evaluate((c) => c.isConnected), true, "the card was rebuilt by the poll");
+});
+
 test("dragging a card past its neighbours reorders the strip", async () => {
   const alpha = await cardCenter("alpha");
   const delta = await cardCenter("delta");
