@@ -1163,13 +1163,21 @@ a.rail-feed-title:hover { text-decoration: underline; }
   align-self: flex-start;
   margin-top: calc((var(--topbar-h) - 28px) / 2);
 }
+/* Rows are an even grid across the full width: every tab, the active one included,
+   is one column wide, so clicking a tab can't change its size and bump it (and the
+   tabs after it) onto another row. */
 .topbar--rows .overstory {
-  flex-wrap: wrap;
-  align-content: flex-start;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  grid-auto-rows: var(--tab-row-h);
+  align-content: start;
   overflow-x: hidden;
   overflow-y: auto;
   max-height: calc(var(--tab-row-h) * 4);
 }
+.topbar--rows .tab,
+.topbar--rows .tab--active { min-width: 0; max-width: none; }
+.topbar--rows .tab-new { justify-self: start; }
 .topbar--rows .tab,
 .topbar--rows .tab-new { height: var(--tab-row-h); }
 .topbar--rows .tab { border-bottom: 1px solid var(--line); }
@@ -1619,7 +1627,6 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .drawer-dock {
   display: flex;
   flex-direction: column;
-  width: var(--drawer-w, 460px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);
@@ -1783,7 +1790,6 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .artifact-host {
   display: flex;
   flex-direction: column;
-  width: var(--artifact-w, 560px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);
@@ -3372,15 +3378,17 @@ a.sg-node:hover { background: var(--raised-2); border-color: var(--line); }
 .side-panel {
   display: flex;
   flex-direction: column;
+  width: var(--side-w, 520px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);
   border-left: 1px solid var(--line);
   overflow: hidden;
 }
+/* Every view fills the slot: the width is the slot's, one for all three. */
 .side-panel .drawer-dock,
 .side-panel .artifact-host,
-.side-panel .peek-host { border-left: 0; }
+.side-panel .peek-host { border-left: 0; width: auto; flex: 1 1 auto; }
 .side-body { display: flex; flex: 1; min-height: 0; }
 .side-strip {
   display: flex;
@@ -3440,7 +3448,6 @@ a.sg-node:hover { background: var(--raised-2); border-color: var(--line); }
 .peek-host {
   display: flex;
   flex-direction: column;
-  width: var(--peek-w, 520px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);

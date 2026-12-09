@@ -204,6 +204,30 @@ test("a re-read that finds it approved says what changed", async () => {
   }
 });
 
+test("one width for every view: switching never moves the terminal", async () => {
+  const termW = async () => (await page.locator(".term-stack").boundingBox())!.width;
+  const peekW = await termW();
+  await page.locator(".side-tab", { hasText: "Artifact" }).click();
+  assert.equal(await termW(), peekW);
+  await page.locator(".side-tab", { hasText: "Inspect" }).click();
+  assert.equal(await termW(), peekW);
+  // Drag the slot's edge 100px left: wider for every view, and it survives a reload.
+  const edge = (await page.locator(".side-resizer").boundingBox())!;
+  const y = edge.y + edge.height / 2;
+  await page.mouse.move(edge.x + 2, y);
+  await page.mouse.down();
+  await page.mouse.move(edge.x - 50, y, { steps: 3 });
+  await page.mouse.move(edge.x - 98, y, { steps: 3 });
+  await page.mouse.up();
+  const wide = await termW();
+  assert.ok(Math.abs(peekW - wide - 100) <= 6, `the terminal gave up ~100px (${peekW} → ${wide})`);
+  await page.locator(".side-tab", { hasText: "app#56" }).click();
+  assert.equal(await termW(), wide);
+  await page.reload();
+  await page.waitForSelector(".side-panel .side-tab--on");
+  assert.equal(await termW(), wide);
+});
+
 test("the strip switches views; its close button empties the slot", async () => {
   await page.locator(".side-tab", { hasText: "Inspect" }).click();
   assert.equal(await visible(".drawer-dock"), true);

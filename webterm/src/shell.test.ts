@@ -2,7 +2,6 @@
 // Run: `node --test` (native TS via --experimental-strip-types in Node 22+).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { artifactWidthFromPointer, ARTIFACT_MIN_W, ARTIFACT_MAX_W } from "./shell-helpers.ts";
 import {
   relativeRecency,
   tabSubtitle,
@@ -22,9 +21,6 @@ import {
   RAIL_MIN,
   RAIL_MAX,
   RAIL_COLLAPSE_AT,
-  drawerWidthFromPointer,
-  DRAWER_MIN_W,
-  DRAWER_MAX_W,
   splitHeightFromPointer,
   GRAPH_MIN_H,
   TRANSCRIPT_MIN_H,
@@ -148,28 +144,6 @@ test("railFromPointer: clamps width to [RAIL_MIN, RAIL_MAX]", () => {
 
 test("railFromPointer: rounds fractional pointer positions", () => {
   assert.equal(railFromPointer(300.6, 244).w, 301);
-});
-
-// ---------------------------------------------------------------------------
-// drawerWidthFromPointer — the docked drawer lives on the RIGHT, so its drag
-// handle sits on its left edge. Dragging left widens the drawer; the width is
-// the gap between the pointer and the container's right edge, clamped.
-// ---------------------------------------------------------------------------
-
-test("drawerWidthFromPointer: width is the gap to the container's right edge", () => {
-  // container right edge at 1000, pointer at 600 → 400px drawer.
-  assert.equal(drawerWidthFromPointer(600, 1000), 400);
-});
-
-test("drawerWidthFromPointer: clamps to [DRAWER_MIN_W, DRAWER_MAX_W]", () => {
-  // pointer near the right edge → narrower than the min → clamp up.
-  assert.equal(drawerWidthFromPointer(995, 1000), DRAWER_MIN_W);
-  // pointer far left → wider than the max → clamp down.
-  assert.equal(drawerWidthFromPointer(-9999, 1000), DRAWER_MAX_W);
-});
-
-test("drawerWidthFromPointer: rounds fractional pointer positions", () => {
-  assert.equal(drawerWidthFromPointer(599.4, 1000), 401);
 });
 
 // ---------------------------------------------------------------------------
@@ -505,12 +479,6 @@ test("tabSubtitle: cwd basename, widened to parent/base when it echoes the label
   assert.equal(tabSubtitle("/srv/", "srv"), "/srv");
   assert.equal(tabSubtitle("/", "x"), null);
   assert.equal(tabSubtitle(undefined, "x"), null);
-});
-
-test("artifactWidthFromPointer: grows left from the pane's right edge, clamped", () => {
-  assert.equal(artifactWidthFromPointer(400, 1000), 600);
-  assert.equal(artifactWidthFromPointer(990, 1000), ARTIFACT_MIN_W);
-  assert.equal(artifactWidthFromPointer(-5000, 1000), ARTIFACT_MAX_W);
 });
 
 test("freshRestartQuery: an unresolvable claude session restarts empty in its cwd", () => {

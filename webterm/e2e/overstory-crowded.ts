@@ -150,6 +150,40 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
   assert.ok(termAfter < termBefore, `the terminal gave the rows room (${termBefore} → ${termAfter})`);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows.png` });
 
+  // Rows are an even grid across the full width: every tab is the same width, the
+  // last column reaches the strip's right edge, and clicking a tab moves nothing.
+  const rects = () =>
+    page.$$eval(".tab", (ts) =>
+      ts.map((t) => {
+        const r = t.getBoundingClientRect();
+        return [Math.round(r.left), Math.round(r.top), Math.round(r.width)].join(",");
+      }),
+    );
+  const widths = new Set((await rects()).map((r) => r.split(",")[2]));
+  assert.equal(widths.size, 1, `one tab width in rows, got ${[...widths].join(" / ")}`);
+  const reach = await page.$$eval(".tab", (ts) => {
+    const strip = ts[0]!.parentElement!.getBoundingClientRect();
+    return strip.right - Math.max(...ts.map((t) => t.getBoundingClientRect().right));
+  });
+  assert.ok(reach < 2, `the rows span the strip (${reach}px short)`);
+  // Click tabs that are on screen (Playwright would scroll others into view itself).
+  const shown = await page.$$eval(".tab", (ts) => {
+    const strip = ts[0]!.parentElement!.getBoundingClientRect();
+    return ts
+      .map((t, i) => [i, t.getBoundingClientRect()] as const)
+      .filter(([, r]) => r.top >= strip.top - 1 && r.bottom <= strip.bottom + 1)
+      .map(([i]) => i);
+  });
+  assert.ok(shown.length >= 6, `tabs on screen: ${shown.length}`);
+  const before = await rects();
+  for (const i of [shown[4]!, shown[0]!, shown[shown.length - 1]!]) {
+    await page.locator(".tab").nth(i).click();
+    assert.deepEqual(await rects(), before, `clicking tab ${i} moved the tabs`);
+  }
+  // The roster poll re-renders the strip every few seconds: the scroll stays put.
+  await page.waitForTimeout(3500);
+  assert.deepEqual(await rects(), before, "a re-render moved the tabs");
+
   await page.reload();
   await page.waitForSelector(".topbar--rows .tab");
   await page.click(".topbar-sort-btn");

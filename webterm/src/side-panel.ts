@@ -5,18 +5,28 @@
 //   Artifact  what the session made, plan reviews, outboxes (artifact-dock.ts)
 //   PR        a pull request or Jira ticket, read natively (peek-pane.ts)
 //
-// They used to sit side by side, each eating its own column. Each view keeps its own
-// width (an artifact wants room, the inspector less), so the slot takes the width of
-// whichever is showing. This module owns which view shows and whether the slot is open;
+// They used to sit side by side, each eating its own column. Now they share one width,
+// set by one resizer on the slot's left edge, so switching views never moves the
+// terminal. This module owns which view shows, whether the slot is open, and its width;
 // the views own their content. The shell tells each view whether it's open.
 
-import { el } from "./dom.ts";
+import { el, makeDragHandle } from "./dom.ts";
 import { icon } from "./icons.ts";
 
 export type SideView = "inspect" | "artifact" | "peek";
 export const SIDE_VIEWS: readonly SideView[] = ["inspect", "artifact", "peek"];
 
 const LS_SIDE = "eigenform:term:side:v1";
+const LS_SIDE_W = "eigenform:term:side-w:v1";
+/** Each view's old width, read once to carry the choice over. */
+const LS_OLD_W: Record<SideView, string> = {
+  inspect: "eigenform:term:drawer-w:v1",
+  artifact: "eigenform:term:artifact-w:v1",
+  peek: "eigenform:term:peek-w:v1",
+};
+export const SIDE_MIN_W = 320;
+export const SIDE_MAX_W = 1600;
+export const SIDE_DEFAULT_W = 520;
 /** The two older per-pane open flags, read once to carry the choice over. */
 const LS_OLD_DRAWER = "eigenform:term:drawer:v1";
 const LS_OLD_ARTIFACT = "eigenform:term:artifact:v1";
@@ -42,6 +52,25 @@ export function loadSideState(get: (k: string) => string | null): SideState {
   return { open: artifact || drawer, view: artifact ? "artifact" : "inspect" };
 }
 
+function clampWidth(w: number): number {
+  return Math.min(SIDE_MAX_W, Math.max(SIDE_MIN_W, Math.round(w)));
+}
+
+/** The slot's width when the pointer drags its left edge to `x`, given its right edge.
+ *  It grows to the LEFT, clamped to [SIDE_MIN_W, SIDE_MAX_W]. */
+export function sideWidthFromPointer(x: number, right: number): number {
+  return clampWidth(right - x);
+}
+
+/** The saved width; before there was one, the width the view it opens on had. */
+export function loadSideWidth(get: (k: string) => string | null, view: SideView): number {
+  for (const key of [LS_SIDE_W, LS_OLD_W[view]]) {
+    const v = Number(get(key));
+    if (Number.isFinite(v) && v > 0) return clampWidth(v);
+  }
+  return SIDE_DEFAULT_W;
+}
+
 /** Is `view` the one showing? */
 export function showing(s: SideState, view: SideView): boolean {
   return s.open && s.view === view;
@@ -51,8 +80,9 @@ const LABEL: Record<SideView, string> = { inspect: "Inspect", artifact: "Artifac
 const ICON: Record<SideView, string> = { inspect: "panel", artifact: "window", peek: "fork" };
 
 export interface SidePanelHandle {
-  /** The slot: the view strip over the views' hosts. Its siblings in the term host are
-   *  the views' resizers, placed just before it. */
+  /** The width splitter, to place just before the slot. */
+  resizer: HTMLElement;
+  /** The slot: the view strip over the views' hosts. */
   el: HTMLElement;
   state(): SideState;
   set(next: SideState): void;
@@ -67,8 +97,12 @@ export function mountSidePanel(
     onPick(view: SideView): void;
     /** The strip's close button. */
     onClose(): void;
+    /** The width changed → the terminal column resized; re-fit. */
+    onResize(): void;
   },
 ): SidePanelHandle {
+  const resizer = el("div", "drawer-resizer side-resizer");
+  resizer.title = "drag to resize the side panel";
   const root = el("div", "side-panel");
   const strip = el("div", "side-strip");
   const body = el("div", "side-body");
@@ -76,6 +110,26 @@ export function mountSidePanel(
   root.append(strip, body);
 
   let state = loadSideState((k) => localStorage.getItem(k));
+  let width = loadSideWidth((k) => localStorage.getItem(k), state.view);
+  const applyWidth = () => root.style.setProperty("--side-w", `${width}px`);
+  applyWidth();
+  makeDragHandle(
+    resizer,
+    "drawer-resizer--dragging",
+    "col-resize",
+    (e) => {
+      width = sideWidthFromPointer(e.clientX, root.getBoundingClientRect().right);
+      applyWidth();
+    },
+    () => {
+      try {
+        localStorage.setItem(LS_SIDE_W, String(width));
+      } catch {
+        // An unsaved width is no loss.
+      }
+      deps.onResize();
+    },
+  );
   const buttons = new Map<SideView, HTMLButtonElement>();
   for (const v of SIDE_VIEWS) {
     const b = el("button", "side-tab");
@@ -92,6 +146,7 @@ export function mountSidePanel(
   strip.append(spacer, close);
 
   return {
+    resizer,
     el: root,
     state: () => state,
     set(next) {
@@ -104,6 +159,7 @@ export function mountSidePanel(
     },
     render({ visible, peekLabel, badges }) {
       root.style.display = visible ? "flex" : "none";
+      resizer.style.display = visible ? "" : "none";
       for (const [v, b] of buttons) {
         const on = state.view === v;
         b.className = `side-tab${on ? " side-tab--on" : ""}`;
