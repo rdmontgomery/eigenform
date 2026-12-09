@@ -1163,6 +1163,12 @@ a.rail-feed-title:hover { text-decoration: underline; }
   align-self: flex-start;
   margin-top: calc((var(--topbar-h) - 28px) / 2);
 }
+/* Rows: each tab is as wide as its title, up to 300px (about 30 characters beside
+   the clock and buttons; session titles are often whole first prompts, and the full
+   one is in the tab's tooltip), and rows end where their tabs do. Clicking a tab must not change its width, or it (and every tab after
+   it) rewraps: so in rows the active tab keeps the inactive sizing, the label one
+   weight, and every tab reserves the snooze / close buttons' room (hidden, not
+   removed, until hover or active). */
 .topbar--rows .overstory {
   flex-wrap: wrap;
   align-content: flex-start;
@@ -1170,6 +1176,16 @@ a.rail-feed-title:hover { text-decoration: underline; }
   overflow-y: auto;
   max-height: calc(var(--tab-row-h) * 4);
 }
+.topbar--rows .tab,
+.topbar--rows .tab--active { flex: 0 0 auto; min-width: 0; max-width: min(300px, 100%); }
+.topbar--rows .tab-text { flex: 0 1 auto; }
+.topbar--rows .tab--active .tab-label { font-weight: 500; }
+.topbar--rows .tab-snooze,
+.topbar--rows .tab-close { display: inline-flex; visibility: hidden; }
+.topbar--rows .tab:hover .tab-snooze, .topbar--rows .tab:hover .tab-close,
+.topbar--rows .tab--active .tab-snooze, .topbar--rows .tab--active .tab-close { visibility: visible; }
+/* "9m" → "10m" mustn't nudge a row either. */
+.topbar--rows .tab-cache { min-width: 4ch; text-align: right; }
 .topbar--rows .tab,
 .topbar--rows .tab-new { height: var(--tab-row-h); }
 .topbar--rows .tab { border-bottom: 1px solid var(--line); }
@@ -1619,7 +1635,6 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .drawer-dock {
   display: flex;
   flex-direction: column;
-  width: var(--drawer-w, 460px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);
@@ -1783,7 +1798,6 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .artifact-host {
   display: flex;
   flex-direction: column;
-  width: var(--artifact-w, 560px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);
@@ -3372,15 +3386,17 @@ a.sg-node:hover { background: var(--raised-2); border-color: var(--line); }
 .side-panel {
   display: flex;
   flex-direction: column;
+  width: var(--side-w, 520px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);
   border-left: 1px solid var(--line);
   overflow: hidden;
 }
+/* Every view fills the slot: the width is the slot's, one for all three. */
 .side-panel .drawer-dock,
 .side-panel .artifact-host,
-.side-panel .peek-host { border-left: 0; }
+.side-panel .peek-host { border-left: 0; width: auto; flex: 1 1 auto; }
 .side-body { display: flex; flex: 1; min-height: 0; }
 .side-strip {
   display: flex;
@@ -3440,7 +3456,6 @@ a.sg-node:hover { background: var(--raised-2); border-color: var(--line); }
 .peek-host {
   display: flex;
   flex-direction: column;
-  width: var(--peek-w, 520px);
   flex-shrink: 0;
   min-width: 0;
   background: var(--surface);

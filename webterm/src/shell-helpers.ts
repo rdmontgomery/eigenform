@@ -86,41 +86,6 @@ export function railFromPointer(x: number, prevW: number): RailDrag {
 }
 
 // ---------------------------------------------------------------------------
-// drawerWidthFromPointer — width of the right-docked drawer during a drag.
-// ---------------------------------------------------------------------------
-
-export const DRAWER_MIN_W = 320;
-export const DRAWER_MAX_W = 900;
-export const DRAWER_DEFAULT_W = 460;
-
-/**
- * Map a pointer x (px from the viewport's left) to the docked drawer's width,
- * given the drawer container's right edge. The drawer grows to the LEFT, so its
- * width is the gap between the pointer and the right edge, clamped to
- * [DRAWER_MIN_W, DRAWER_MAX_W].
- */
-export function drawerWidthFromPointer(x: number, containerRight: number): number {
-  return Math.min(DRAWER_MAX_W, Math.max(DRAWER_MIN_W, Math.round(containerRight - x)));
-}
-
-// ---------------------------------------------------------------------------
-// artifactWidthFromPointer — the artifact pane's width.
-// ---------------------------------------------------------------------------
-
-export const ARTIFACT_MIN_W = 280;
-export const ARTIFACT_MAX_W = 1600;
-export const ARTIFACT_DEFAULT_W = 560;
-
-/**
- * Map a pointer x to the artifact pane's width, given the pane's right edge (the
- * dock's left edge when the dock is open, else the terminal host's right). Like the
- * dock, the pane grows to the LEFT, clamped to [ARTIFACT_MIN_W, ARTIFACT_MAX_W].
- */
-export function artifactWidthFromPointer(x: number, paneRight: number): number {
-  return Math.min(ARTIFACT_MAX_W, Math.max(ARTIFACT_MIN_W, Math.round(paneRight - x)));
-}
-
-// ---------------------------------------------------------------------------
 // splitHeightFromPointer — graph-region height for the in-drawer vertical split.
 // ---------------------------------------------------------------------------
 

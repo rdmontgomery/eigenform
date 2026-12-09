@@ -1,29 +1,24 @@
 // The artifact pane's dock — a GLOBAL toggle (top bar) that follows the active tab,
 // sitting between the terminal stack and the inspect dock. It hosts the artifact pane
 // (artifacts.ts): what the session made, sandboxed, plus annotate and the plan gate's
-// reviews and the outbox gate's outboxes. Open state and width persist across reloads.
+// reviews and the outbox gate's outboxes. Open state persists across reloads; the
+// width is the side panel's (side-panel.ts).
 //
 // Plan reviews and pending outboxes: one for the active session opens the pane, once per review —
 // whether the review or the tab arrived first — so closing it mid-review sticks.
 
-import { makeDragHandle, el } from "./dom.ts";
+import { el } from "./dom.ts";
 import { mountArtifactPane } from "./artifacts.ts";
 import type { ArtifactPaneHandle, PlanReview } from "./artifacts.ts";
 import { pendingOutboxes } from "./outbox.ts";
 import type { Outbox } from "./outbox.ts";
-import { artifactWidthFromPointer, ARTIFACT_DEFAULT_W, type TabDescriptor } from "./shell-helpers.ts";
+import type { TabDescriptor } from "./shell-helpers.ts";
 
 const LS_ARTIFACT = "eigenform:term:artifact:v1"; // "1" = artifact pane open
-const LS_ARTIFACT_W = "eigenform:term:artifact-w:v1";
 
-function readNum(key: string, fallback: number): number {
-  const v = Number(localStorage.getItem(key));
-  return Number.isFinite(v) && v > 0 ? v : fallback;
-}
 
 export interface ArtifactDockHandle {
-  /** The width splitter + the pane host, to place between the term stack and the dock. */
-  resizer: HTMLElement;
+  /** The pane host, one of the side panel's views. */
   el: HTMLElement;
   isOpen(): boolean;
   /** Persist the open state. The caller re-syncs (and re-fits) afterwards. */
@@ -46,11 +41,7 @@ export interface ArtifactDockHandle {
 export function mountArtifactDock(deps: {
   /** Type text into the active tab's terminal input, unsent. False without a live pty. */
   stage: (text: string) => boolean;
-  /** The pane's width changed → the terminal column resized; re-fit. */
-  onResize: () => void;
 }): ArtifactDockHandle {
-  const resizer = el("div", "drawer-resizer artifact-resizer");
-  resizer.title = "drag to resize the artifact pane";
   const host = el("div", "artifact-host");
 
   let open = localStorage.getItem(LS_ARTIFACT) === "1";
@@ -59,9 +50,6 @@ export function mountArtifactDock(deps: {
   let outboxes: Outbox[] = [];
   const autoOpened = new Set<string>();
 
-  let width = artifactWidthFromPointer(0, readNum(LS_ARTIFACT_W, ARTIFACT_DEFAULT_W));
-  const applyWidth = () => document.documentElement.style.setProperty("--artifact-w", `${width}px`);
-  applyWidth();
 
   function setOpen(next: boolean) {
     open = next;
@@ -86,7 +74,6 @@ export function mountArtifactDock(deps: {
     autoOpen(active?.uuid ?? null);
     const shown = open && hasTabs;
     host.style.display = shown ? "flex" : "none";
-    resizer.style.display = shown ? "" : "none";
     if (!shown) {
       pane?.close();
       pane = null;
@@ -98,22 +85,7 @@ export function mountArtifactDock(deps: {
     pane.setOutboxes(outboxes);
   }
 
-  makeDragHandle(
-    resizer,
-    "drawer-resizer--dragging",
-    "col-resize",
-    (e) => {
-      width = artifactWidthFromPointer(e.clientX, host.getBoundingClientRect().right);
-      applyWidth();
-    },
-    () => {
-      localStorage.setItem(LS_ARTIFACT_W, String(width));
-      deps.onResize();
-    },
-  );
-
   return {
-    resizer,
     el: host,
     isOpen: () => open,
     setOpen,

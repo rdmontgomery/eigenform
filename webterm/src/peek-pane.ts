@@ -7,7 +7,7 @@
 // says what moved. Bodies arrive as HTML the daemon already tamed (no raw HTML, no
 // script URLs, no loaded images), so they render in place.
 
-import { el, makeDragHandle } from "./dom.ts";
+import { el } from "./dom.ts";
 import { icon } from "./icons.ts";
 import {
   ago,
@@ -24,16 +24,11 @@ import {
   type Tone,
 } from "./peek.ts";
 
-const LS_PEEK_W = "eigenform:term:peek-w:v1";
 const LS_PEEK_RECENT = "eigenform:term:peek-recent:v1";
 const RECENT_MAX = 12;
 const POLL_MS = 60_000;
-export const PEEK_DEFAULT_W = 520;
-const PEEK_MIN_W = 320;
-const PEEK_MAX_W = 1400;
 
 export interface PeekPaneHandle {
-  resizer: HTMLElement;
   el: HTMLElement;
   /** Shown or hidden by the side panel. Hidden stops the polling. */
   setOpen(open: boolean): void;
@@ -50,8 +45,6 @@ export interface PeekPaneDeps {
   watch: { enabled(): boolean; setEnabled(on: boolean): void };
   /** Open a URL outside the app (the browser, for now). */
   openExternal(url: string): void;
-  /** The width changed → the terminal column resized; re-fit. */
-  onResize(): void;
   /** A PR's status was read (the watcher's cache learns from the panel). */
   onStatus(url: string, status: PrStatus): void;
 }
@@ -105,8 +98,6 @@ const REVIEW_WORD: Record<string, string> = {
 };
 
 export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
-  const resizer = el("div", "drawer-resizer peek-resizer");
-  resizer.title = "drag to resize the PR panel";
   const host = el("div", "peek-host");
   const head = el("div", "peek-head");
   const picker = el("select", "peek-picker");
@@ -138,7 +129,6 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
   const body = el("div", "peek-body");
   host.append(head, body);
   host.style.display = "none";
-  resizer.style.display = "none";
 
   let open = false;
   let recent = loadRecent();
@@ -148,22 +138,6 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
   let fetchedAt: string | null = null;
   const statuses = new Map<string, PrStatus>();
 
-  let width = Math.min(PEEK_MAX_W, Math.max(PEEK_MIN_W, Number(localStorage.getItem(LS_PEEK_W)) || PEEK_DEFAULT_W));
-  const applyWidth = () => document.documentElement.style.setProperty("--peek-w", `${width}px`);
-  applyWidth();
-  makeDragHandle(
-    resizer,
-    "drawer-resizer--dragging",
-    "col-resize",
-    (e) => {
-      width = Math.min(PEEK_MAX_W, Math.max(PEEK_MIN_W, Math.round(host.getBoundingClientRect().right - e.clientX)));
-      applyWidth();
-    },
-    () => {
-      localStorage.setItem(LS_PEEK_W, String(width));
-      deps.onResize();
-    },
-  );
 
   reload.addEventListener("click", () => void load(true));
   out.addEventListener("click", () => {
@@ -513,13 +487,11 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
   renderPicker();
 
   return {
-    resizer,
     el: host,
     setOpen(next) {
       if (next === open) return;
       open = next;
       host.style.display = open ? "flex" : "none";
-      resizer.style.display = open ? "" : "none";
       if (open) {
         void load();
         startPolling();

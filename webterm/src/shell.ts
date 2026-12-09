@@ -369,7 +369,7 @@ export function mountShell(appEl: HTMLElement): void {
   // and pushes it narrower when open, rather than floating over it.
   const termStack = el("div", "term-stack");
   // The inspect dock (reach map + transcript + events) sits beside the stack.
-  const dock = mountDock(termHost, {
+  const dock = mountDock({
     onFork: (newUuid, text) => {
       openTabWithQuery(`?session=${encodeURIComponent(newUuid)}`, {
         uuid: newUuid,
@@ -378,18 +378,16 @@ export function mountShell(appEl: HTMLElement): void {
       });
       void refreshRoster();
     },
-    onResize: () => fitActive(),
     onChange: () => renderControls(),
     statusOf: (uuid) => {
       const row = rosterRowFor(uuid);
       return row ? { activity: row.activity, liveness: row.liveness } : null;
     },
   });
-  // The artifact pane (what the session made; annotate; plan reviews) sits between
-  // the stack and the dock. See artifact-dock.ts / artifacts.ts for its sandboxing.
+  // The artifact pane (what the session made; annotate; plan reviews), one of the
+  // side panel's views. See artifact-dock.ts / artifacts.ts for its sandboxing.
   const artifactDock = mountArtifactDock({
     stage: stageIntoActive,
-    onResize: () => fitActive(),
   });
   // The approval watcher (pr-watch.ts): PRs the open sessions worked on, polled when
   // opted in; one turning approved badges its tab and the PR button.
@@ -417,19 +415,19 @@ export function mountShell(appEl: HTMLElement): void {
       if (on) void pollPrWatch();
     } },
     openExternal: (url) => openExternal(url),
-    onResize: () => fitActive(),
     onStatus: (url, status) => notePrStatus(url, status),
   });
   // Inspect, artifact and PR share one slot right of the terminal, one showing at a
-  // time (side-panel.ts). Each keeps its own resizer and width.
+  // time, at one width (side-panel.ts).
   const side = mountSidePanel(
     { inspect: dock.el, artifact: artifactDock.el, peek: peekPane.el },
     {
       onPick: (view) => showSide(view),
       onClose: () => closeSide(),
+      onResize: () => fitActive(),
     },
   );
-  termHost.append(termStack, artifactDock.resizer, dock.resizer, peekPane.resizer, side.el);
+  termHost.append(termStack, side.resizer, side.el);
   termArea.append(termHeader, termHost, tabCanvas.el);
 
   main.append(topbar, termArea);
@@ -1013,6 +1011,9 @@ export function mountShell(appEl: HTMLElement): void {
   // The overstory is fully rebuilt on every renderOverstory call; appearance is
   // derived from the model (TabEntry), so rebuilds carry no stale-DOM risk.
   function renderOverstory() {
+    // Emptying the strip clamps its scroll to 0; put it back after the rebuild, or
+    // every re-render (a click, the 3s roster poll) snaps scrolled rows to the top.
+    const { scrollTop, scrollLeft } = overstory;
     overstory.innerHTML = "";
     tabSearch.sync();
     for (const t of tabs) {
@@ -1156,6 +1157,8 @@ export function mountShell(appEl: HTMLElement): void {
     plusBtn.append(icon("plus", 16));
     plusBtn.addEventListener("click", () => openPicker(plusBtn));
     overstory.append(plusBtn);
+    overstory.scrollTop = scrollTop;
+    overstory.scrollLeft = scrollLeft;
     tabCanvas.refresh();
   }
 

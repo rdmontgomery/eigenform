@@ -5,7 +5,8 @@
 // global events pane at the foot. Reach + transcript follow the active tab's
 // session uuid; a tab with no uuid yet shows a placeholder instead. The graph
 // is global and marks the active tab's session.
-// Open state and geometry (width, graph height) persist across reloads.
+// Open state and the graph height persist across reloads; the width is the side
+// panel's (side-panel.ts).
 
 import { el, makeDragHandle } from "./dom.ts";
 import { mountDrawer } from "./drawer.ts";
@@ -17,15 +18,12 @@ import type { EventsHandle } from "./events.ts";
 import { mountSessionGraph } from "./sessiongraph.ts";
 import type { SessionGraphDeps, SessionGraphHandle } from "./sessiongraph.ts";
 import {
-  drawerWidthFromPointer,
-  DRAWER_DEFAULT_W,
   splitHeightFromPointer,
   GRAPH_DEFAULT_H,
   type TabDescriptor,
 } from "./shell-helpers.ts";
 
 const LS_DRAWER = "eigenform:term:drawer:v1";
-const LS_DOCK_W = "eigenform:term:drawer-w:v1";
 const LS_GRAPH_H = "eigenform:term:graph-h:v1";
 
 function readNum(key: string, fallback: number): number {
@@ -34,8 +32,7 @@ function readNum(key: string, fallback: number): number {
 }
 
 export interface DockHandle {
-  /** The width splitter + the dock itself, to place beside the term stack. */
-  resizer: HTMLElement;
+  /** The dock itself, one of the side panel's views. */
   el: HTMLElement;
   isOpen(): boolean;
   /** Persist the open state. The caller re-syncs (and re-fits) afterwards. */
@@ -47,20 +44,15 @@ export interface DockHandle {
 }
 
 export function mountDock(
-  termHost: HTMLElement,
   deps: {
     /** The transcript forked a session: open the branch with `text` staged. */
     onFork: (newUuid: string, text: string) => void;
-    /** The dock's width changed → the terminal column resized; re-fit. */
-    onResize: () => void;
     /** Open/close or content changed — re-render the top-bar toggle. */
     onChange: () => void;
     /** The rail's status for a session, so the graph's dots match the rail's. */
     statusOf: SessionGraphDeps["statusOf"];
   },
 ): DockHandle {
-  const dockResizer = el("div", "drawer-resizer");
-  dockResizer.title = "drag to resize the inspect panel";
   const drawerDock = el("div", "drawer-dock");
   const graphRegion = el("div", "graph-region");
   const dockVsplit = el("div", "dock-vsplit");
@@ -86,26 +78,21 @@ export function mountDock(
   /** Placeholder shown when the dock is open but the active tab has no uuid. */
   let dockPlaceholder: HTMLElement | null = null;
 
-  // Persisted dock geometry: dock width + graph-region height. Re-clamped on
-  // read so a stale/garbage value can't wedge the layout.
-  let dockW = drawerWidthFromPointer(0, readNum(LS_DOCK_W, DRAWER_DEFAULT_W));
+  // Persisted dock geometry: the graph-region height.
   let graphH = readNum(LS_GRAPH_H, GRAPH_DEFAULT_H);
 
   function applyDockGeometry() {
-    document.documentElement.style.setProperty("--drawer-w", `${dockW}px`);
     document.documentElement.style.setProperty("--graph-h", `${graphH}px`);
   }
   applyDockGeometry();
 
   function saveDockGeometry() {
-    localStorage.setItem(LS_DOCK_W, String(dockW));
     localStorage.setItem(LS_GRAPH_H, String(graphH));
   }
 
   function sync(active: TabDescriptor | null, hasTabs: boolean) {
     const open = drawerOpen && hasTabs;
     drawerDock.style.display = open ? "flex" : "none";
-    dockResizer.style.display = open ? "" : "none";
 
     if (!open) {
       reachCurrent?.handle.close();
@@ -182,26 +169,9 @@ export function mountDock(
     deps.onChange();
   }
 
-  // ── Splitters ──────────────────────────────────────────────────────────────
-  // Width (the dock's left edge) and the graph/transcript vertical split. Both
-  // mirror the rail resizer: drag updates the CSS var live; state persists on
-  // mouseup. The width drag re-fits the terminal once at the end — a per-pixel
-  // resize would SIGWINCH the pty on every move (spike 09's repaint handles one).
-  // (makeDragHandle lives in dom.ts, shared with the artifact pane.)
-  makeDragHandle(
-    dockResizer,
-    "drawer-resizer--dragging",
-    "col-resize",
-    (e) => {
-      dockW = drawerWidthFromPointer(e.clientX, termHost.getBoundingClientRect().right);
-      applyDockGeometry();
-    },
-    () => {
-      saveDockGeometry();
-      deps.onResize();
-    },
-  );
-
+  // ── Splitter ──────────────────────────────────────────────────────────────
+  // The graph/transcript vertical split: drag updates the CSS var live; the
+  // height persists on mouseup. (makeDragHandle lives in dom.ts.)
   makeDragHandle(
     dockVsplit,
     "dock-vsplit--dragging",
@@ -215,7 +185,6 @@ export function mountDock(
   );
 
   return {
-    resizer: dockResizer,
     el: drawerDock,
     isOpen: () => drawerOpen,
     setOpen(open) {
