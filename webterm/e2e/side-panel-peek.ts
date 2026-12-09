@@ -65,6 +65,9 @@ const checks = {
   ],
 };
 let decision = "REVIEW_REQUIRED";
+/** While set, PR reads wait on it: shows what paints before the daemon answers. */
+let prGate: Promise<void> | null = null;
+let prReads = 0;
 function prView() {
   const approved = decision === "APPROVED";
   return {
@@ -137,7 +140,7 @@ before(async () => {
 
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const context = await browser.newContext({ viewport: { width: 1440, height: 860 } });
-  await context.route("**/*", (route) => {
+  await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) {
       if (/github\.com|atlassian\.net/.test(url.hostname)) popups.push(url.href);
@@ -145,6 +148,8 @@ before(async () => {
     }
     if (url.pathname === "/api/peek/pr") {
       assert.equal(url.searchParams.get("url"), PR);
+      prReads++;
+      if (prGate) await prGate;
       return route.fulfill({ json: prView() });
     }
     if (url.pathname === "/api/peek/ticket") {
@@ -299,4 +304,28 @@ test("each tab's view survives a reload", async () => {
   assert.equal(await on(), "Artifact");
   await page.locator(".tab", { hasText: "login fix" }).click();
   assert.equal(await on(), "LOGIN-7");
+});
+
+test("switching back paints the PR it had at once, then refreshes it quietly", async () => {
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  await page.locator(".rail-link-row", { hasText: "app#56" }).click();
+  await page.waitForSelector(".peek-title");
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  await page.locator(".side-tab", { hasText: "PR" }).click();
+  await page.waitForSelector(".peek-empty");
+
+  let release!: () => void;
+  prGate = new Promise((r) => (release = r));
+  decision = "CHANGES_REQUESTED"; // changed while you were away
+  const before = prReads;
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  // The daemon hasn't answered, and the PR is already there: no blank, no spinner.
+  assert.equal(await page.locator(".peek-title").textContent(), "Fix the login redirect loop");
+  assert.equal(await page.locator(".peek-body--loading").count(), 0);
+  for (let i = 0; i < 50 && prReads <= before; i++) await page.waitForTimeout(20);
+  assert.ok(prReads > before, "a refresh went out behind it");
+  release();
+  prGate = null;
+  await page.waitForSelector(".peek-flash");
+  assert.match((await page.locator(".peek-flash").textContent()) ?? "", /→ Changes requested/);
 });
