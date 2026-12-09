@@ -3,7 +3,7 @@
 // preview float, inline-rename label overrides. What a row *does* (launch,
 // fork, which one backs the active tab) is the shell's, passed in as callbacks.
 
-import { el } from "./dom.ts";
+import { el, KeyedEls, setText, setTitle, syncChildren } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { createForestPreview } from "./forest-preview.ts";
 import type { ForestPreviewHandle } from "./forest-preview.ts";
@@ -171,7 +171,11 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   /** Flattened, group-ordered visible rows — the keyboard-nav order. */
   let visibleRows: RosterRow[] = [];
   /** row.key → its rendered rail button, for focus/scroll + selected styling. */
-  const rowEls = new Map<string, HTMLElement>();
+  const rowEls = new Map<string, HTMLElement>(); // the rows shown now, by key
+  const rowCache = new KeyedEls();
+  const latestRows = new Map<string, RosterRow>();
+  const headerEls = new Map<RailGroup, { header: HTMLElement; count: HTMLElement }>();
+  const emptyEl = el("div", "rail-empty");
 
   let pins: readonly string[] = [];
   const isPinned = (row: RosterRow) => !!row.uuid && pins.includes(row.uuid);
@@ -286,16 +290,20 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       return;
     }
     const now = Date.now();
-    railScroll.innerHTML = "";
     rowEls.clear();
     visibleRows = [];
+    // Rows and group headers keep their elements across renders (the roster poll
+    // re-renders every 3s and on each forest push): a rebuilt row eats a click or a
+    // double-click that straddles the render. A row is rebuilt only when what it
+    // shows changes; its listeners read the latest row by key.
+    const want: HTMLElement[] = [];
 
     const rows = searchQuery ? filterRows(lastRows, searchQuery) : lastRows;
+    for (const r of rows) latestRows.set(r.key, r);
 
     if (rows.length === 0) {
-      const empty = el("div", "rail-empty");
-      empty.textContent = searchQuery ? "no matching sessions" : "no sessions";
-      railScroll.append(empty);
+      setText(emptyEl, searchQuery ? "no matching sessions" : "no sessions");
+      want.push(emptyEl);
     }
 
     // Pinned sessions sit above everything, in pin order. The rest bucket by age;
@@ -315,46 +323,76 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       // search is active, folds are ignored — hiding matches inside a folded
       // group would make the search read as "no results" for no visible reason.
       const folded = !searchQuery && isFolded(group);
+      // A folded headless group still says how many of its runs are live.
+      const liveCount = groupRows.filter((r) => r.liveness !== "none").length;
+      const countText =
+        group === "headless" && liveCount > 0 ? `${liveCount} live · ${groupRows.length}` : String(groupRows.length);
+      want.push(groupHeader(group, folded, countText));
 
-      const header = el("button", `rail-group-header${folded ? " rail-group-header--folded" : ""}`);
-      header.title = folded ? "Show group" : "Hide group";
+      if (folded) continue;
+
+      for (const row of groupRows) {
+        visibleRows.push(row);
+        const item = railRow(row, now);
+        rowEls.set(row.key, item);
+        want.push(item);
+      }
+    }
+    rowCache.sweep();
+    for (const k of latestRows.keys()) if (!rowEls.has(k)) latestRows.delete(k);
+    syncChildren(railScroll, want);
+
+    // Preserve selection across re-renders; drop it (and the float) if the
+    // selected row is gone (e.g. filtered out or no longer in the roster).
+    for (const [key, item] of rowEls) {
+      item.classList.toggle("rail-row--selected", key === selectedKey);
+      item.classList.toggle("rail-row--active", deps.isActive(latestRows.get(key)!));
+    }
+    if (selectedKey !== null && !rowEls.has(selectedKey)) clearSelection();
+
+    renderRailFoot();
+  }
+
+  /** A group's header, kept across renders and updated in place. */
+  function groupHeader(group: RailGroup, folded: boolean, countText: string): HTMLElement {
+    let h = headerEls.get(group);
+    if (!h) {
+      const header = el("button", "rail-group-header");
       const caret = el("span", "rail-group-caret");
       caret.append(icon("chevron", 11));
       const label = el("span", "rail-group-label");
       label.textContent = GROUP_LABELS[group];
       const rule = el("span", "rail-group-rule");
       const count = el("span", "rail-group-count");
-      // A folded headless group still says how many of its runs are live.
-      const liveCount = groupRows.filter((r) => r.liveness !== "none").length;
-      count.textContent =
-        group === "headless" && liveCount > 0
-          ? `${liveCount} live · ${groupRows.length}`
-          : String(groupRows.length);
       header.append(caret, label, rule, count);
       header.addEventListener("click", () => toggleGroup(group));
-      railScroll.append(header);
-
-      if (folded) continue;
-
-      for (const row of groupRows) {
-        visibleRows.push(row);
-        const item = renderRailRow(row, now);
-        rowEls.set(row.key, item);
-        railScroll.append(item);
-      }
+      h = { header, count };
+      headerEls.set(group, h);
     }
+    h.header.classList.toggle("rail-group-header--folded", folded);
+    setTitle(h.header, folded ? "Show group" : "Hide group");
+    setText(h.count, countText);
+    return h.header;
+  }
 
-    // Preserve selection across re-renders; drop it (and the float) if the
-    // selected row is gone (e.g. filtered out or no longer in the roster).
-    if (selectedKey !== null) {
-      if (rowEls.has(selectedKey)) {
-        rowEls.get(selectedKey)!.classList.add("rail-row--selected");
-      } else {
-        clearSelection();
-      }
-    }
-
-    renderRailFoot();
+  /** The row's element: the one it had while what it shows is unchanged. */
+  function railRow(row: RosterRow, now: number): HTMLElement {
+    const sig = JSON.stringify([
+      row.label,
+      row.cwd,
+      row.cwdChip,
+      row.activity,
+      row.liveness,
+      !!deps.hasPlanReview?.(row),
+      !!deps.hasOutbox?.(row),
+      row.engine,
+      row.peer,
+      row.msgCount,
+      relativeRecency(row.recency, now),
+      isPinned(row),
+      !!row.uuid,
+    ]);
+    return rowCache.get(row.key, sig, () => renderRailRow(row, now));
   }
 
   function renderRailRow(row: RosterRow, now: number): HTMLElement {
@@ -365,7 +403,6 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     item.tabIndex = 0;
     item.setAttribute("role", "button");
     item.style.setProperty("--row-ink", inkVar(row.cwd, row.cwdChip));
-    if (deps.isActive(row)) item.classList.add("rail-row--active");
 
     const dotWrap = el("span", "rail-row-dot");
     const dot = el("span", dotClasses(row.activity, row.liveness));
@@ -424,22 +461,23 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
 
     item.append(dotWrap, body, recencyEl, pinToggle(row));
 
-    if (row.key === selectedKey) item.classList.add("rail-row--selected");
     if (isPinned(row)) item.classList.add("rail-row--pinned");
 
     // Single click / focus → select + preview (no launch). Launch is a separate
     // commit: double-click, Enter, or the float's Launch button.
-    item.addEventListener("click", () => selectRow(row));
+    const key = row.key;
+    const current = () => latestRows.get(key) ?? row;
+    item.addEventListener("click", () => selectRow(current()));
     item.addEventListener("dblclick", (e) => {
       e.preventDefault();
-      deps.onLaunch(row);
+      deps.onLaunch(current());
       preview.hide();
     });
 
     // Double-click label → inline rename → localStorage override.
     labelEl.addEventListener("dblclick", (e) => {
       e.stopPropagation();
-      startRename(row, labelEl);
+      startRename(current(), labelEl);
     });
 
     return item;
@@ -459,7 +497,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     btn.append(icon("pin", 12));
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      deps.onTogglePin!(row);
+      deps.onTogglePin!(latestRows.get(row.key) ?? row);
     });
     btn.addEventListener("dblclick", (e) => e.stopPropagation());
     return btn;

@@ -7,7 +7,7 @@
 // site, or by who sent them; see links.ts groupLinks), each group folding on its
 // own, with a filter box over the lot.
 
-import { el } from "./dom.ts";
+import { el, KeyedEls, setText, setTitle, syncChildren } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { extractUrls, groupLinks, linkLabel, pullRequest } from "./links.ts";
 import type { LinkEntry, LinkGrouping } from "./links.ts";
@@ -123,35 +123,42 @@ export function mountRailLinks(container: HTMLElement): RailLinksHandle {
   toolbar.append(filter, modes);
   const list = el("div", "rail-links-list");
 
+  // The header, list and every row and group keep their elements across renders:
+  // the session's every write re-renders, and a rebuilt list starts scrolled to the
+  // top and eats a click that straddles the render.
+  const header = el("button", "rail-links-header");
+  const caret = el("span", "rail-group-caret");
+  caret.append(icon("chevron", 11));
+  const headLabel = el("span", "rail-group-label");
+  headLabel.textContent = "LINKS";
+  const rule = el("span", "rail-group-rule");
+  const count = el("span", "rail-group-count");
+  header.append(caret, headLabel, rule, count);
+  header.addEventListener("click", () => {
+    folded = !folded;
+    localStorage.setItem(LS_LINKS_FOLD, folded ? "1" : "0");
+    render();
+  });
+  const none = el("div", "rail-links-none");
+  none.textContent = "no matching links";
+  const items = new KeyedEls();
+
   function render() {
-    container.innerHTML = "";
     container.classList.toggle("rail-links--empty", entries.length === 0);
-    if (entries.length === 0) return;
-
-    const header = el("button", `rail-links-header${folded ? " rail-links-header--folded" : ""}`);
-    header.title = folded ? "Show links" : "Hide links";
-    const caret = el("span", "rail-group-caret");
-    caret.append(icon("chevron", 11));
-    const label = el("span", "rail-group-label");
-    label.textContent = "LINKS";
-    const rule = el("span", "rail-group-rule");
-    const count = el("span", "rail-group-count");
-    count.textContent = String(entries.length);
-    header.append(caret, label, rule, count);
-    header.addEventListener("click", () => {
-      folded = !folded;
-      localStorage.setItem(LS_LINKS_FOLD, folded ? "1" : "0");
-      render();
-    });
-    container.append(header);
-    if (folded) return;
-
-    const grouped = entries.length >= GROUP_FROM;
-    if (grouped) {
-      if (filter.value.trim() !== query) filter.value = query;
-      container.append(toolbar);
+    if (entries.length === 0) {
+      syncChildren(container, []);
+      return;
     }
-    container.append(list);
+    header.classList.toggle("rail-links-header--folded", folded);
+    setTitle(header, folded ? "Show links" : "Hide links");
+    setText(count, String(entries.length));
+    if (folded) {
+      syncChildren(container, [header]);
+      return;
+    }
+    const grouped = entries.length >= GROUP_FROM;
+    if (grouped && filter.value.trim() !== query) filter.value = query;
+    syncChildren(container, grouped ? [header, toolbar, list] : [header, list]);
     renderList();
   }
 
@@ -170,50 +177,66 @@ export function mountRailLinks(container: HTMLElement): RailLinksHandle {
     return row;
   }
 
+  /** A link's row, kept while the link and how it is labelled are unchanged. */
+  function keptRow(scope: string, entry: LinkEntry, withHost = true): HTMLElement {
+    const sig = JSON.stringify([entry.url, entry.source, entry.turnNumber, withHost]);
+    // Two entries can share a url (a PR and a page of it); the nth copy keeps its own row.
+    const base = `row\0${scope}\0${entry.url}\0${entry.source}\0${entry.turnNumber}`;
+    const nth = (seenKeys.get(base) ?? 0) + 1;
+    seenKeys.set(base, nth);
+    return items.get(`${base}\0${nth}`, sig, () => linkRow(entry, withHost));
+  }
+  const seenKeys = new Map<string, number>();
+
   function renderList() {
-    list.innerHTML = "";
     for (const [by, b] of modeButtons) {
       b.classList.toggle("rail-links-mode--on", view.by === by);
       b.setAttribute("aria-pressed", String(view.by === by));
     }
+    const want: Element[] = [];
+    seenKeys.clear();
     // Few links: newest first, flat.
     if (entries.length < GROUP_FROM) {
-      for (const entry of [...entries].reverse()) list.append(linkRow(entry));
-      return;
+      for (const entry of [...entries].reverse()) want.push(keptRow("flat", entry));
+    } else {
+      const groups = groupLinks(entries, view.by, query);
+      if (groups.length === 0) want.push(none);
+      for (const g of groups) {
+        // A filter opens every group: a hit hidden in a folded one reads as no hit.
+        const isFolded = !query && view.folded.includes(g.key);
+        const head = items.get(
+          `head\0${g.key}`,
+          JSON.stringify([g.label, g.entries.length, isFolded]),
+          () => {
+            const head = el("button", `rail-links-group${isFolded ? " rail-links-group--folded" : ""}`);
+            head.type = "button";
+            head.title = isFolded ? "Show group" : "Hide group";
+            const caret = el("span", "rail-group-caret");
+            caret.append(icon("chevron", 10));
+            const name = el("span", "rail-links-group-name");
+            name.textContent = g.label;
+            const n = el("span", "rail-group-count");
+            n.textContent = String(g.entries.length);
+            head.append(caret, name, n);
+            head.addEventListener("click", () => {
+              view.folded = isFolded ? view.folded.filter((k) => k !== g.key) : [...view.folded, g.key];
+              saveView();
+              renderList();
+            });
+            return head;
+          },
+        );
+        want.push(head);
+        if (isFolded) continue;
+        const body = items.get(`body\0${g.key}`, "", () => el("div", "rail-links-group-body"));
+        // A site group's header already names the host.
+        const withHost = !g.key.startsWith("site:");
+        syncChildren(body, g.entries.map((entry) => keptRow(g.key, entry, withHost)));
+        want.push(body);
+      }
     }
-    const groups = groupLinks(entries, view.by, query);
-    if (groups.length === 0) {
-      const none = el("div", "rail-links-none");
-      none.textContent = "no matching links";
-      list.append(none);
-      return;
-    }
-    for (const g of groups) {
-      // A filter opens every group: a hit hidden in a folded one reads as no hit.
-      const isFolded = !query && view.folded.includes(g.key);
-      const head = el("button", `rail-links-group${isFolded ? " rail-links-group--folded" : ""}`);
-      head.type = "button";
-      head.title = isFolded ? "Show group" : "Hide group";
-      const caret = el("span", "rail-group-caret");
-      caret.append(icon("chevron", 10));
-      const name = el("span", "rail-links-group-name");
-      name.textContent = g.label;
-      const n = el("span", "rail-group-count");
-      n.textContent = String(g.entries.length);
-      head.append(caret, name, n);
-      head.addEventListener("click", () => {
-        view.folded = isFolded ? view.folded.filter((k) => k !== g.key) : [...view.folded, g.key];
-        saveView();
-        renderList();
-      });
-      list.append(head);
-      if (isFolded) continue;
-      const body = el("div", "rail-links-group-body");
-      // A site group's header already names the host.
-      const withHost = !g.key.startsWith("site:");
-      for (const entry of g.entries) body.append(linkRow(entry, withHost));
-      list.append(body);
-    }
+    items.sweep();
+    syncChildren(list, want);
   }
 
   return { sync };

@@ -15,7 +15,7 @@
 
 import { icon } from "./icons.ts";
 import type { Claim } from "./types.ts";
-import { el } from "./dom.ts";
+import { el, KeyedEls, setText, syncChildren } from "./dom.ts";
 
 // ---------------------------------------------------------------------------
 // Pure helpers (unit-tested)
@@ -276,13 +276,25 @@ export function openClaims(opts: ClaimsOptions = {}): { close: () => void } {
     return b;
   }
 
+  // Sections and rows keep their elements across the 3s poll: a rebuilt row eats a
+  // click on its end/clear button that straddles the poll. A row is rebuilt only
+  // when what it shows (or what its button does) changes.
+  const kept = new KeyedEls();
+
   function section(name: string, rows: Claim[], now: number): HTMLElement | null {
     if (rows.length === 0) return null;
-    const wrap = el("div", "cl-section");
-    const h = el("div", "cl-section-head");
-    h.textContent = `${name} · ${rows.length}`;
-    wrap.append(h);
-    for (const c of rows) wrap.append(renderRow(c, now));
+    const wrap = kept.get(`section\0${name}`, "", () => {
+      const w = el("div", "cl-section");
+      w.append(el("div", "cl-section-head"));
+      return w;
+    });
+    const h = wrap.firstElementChild as HTMLElement;
+    setText(h, `${name} · ${rows.length}`);
+    const items = rows.map((c) => {
+      const sig = JSON.stringify([c, claimAge(c.startedAt, now), pending.has(c.pid), armed === c.pid]);
+      return kept.get(`row\0${c.pid}\0${c.sessionId}`, sig, () => renderRow(c, now));
+    });
+    syncChildren(wrap, [h, ...items]);
     return wrap;
   }
 
@@ -293,13 +305,12 @@ export function openClaims(opts: ClaimsOptions = {}): { close: () => void } {
     sweepBtn.textContent = `clear stale (${s.stale})`;
     sweepBtn.hidden = s.stale === 0;
 
-    bodyScroll.innerHTML = "";
     if (!loaded) {
-      bodyScroll.append(status("loading…"));
+      syncChildren(bodyScroll, [status("loading…")]);
       return;
     }
     if (error) {
-      bodyScroll.append(status(`could not load claims (${error})`, true));
+      syncChildren(bodyScroll, [status(`could not load claims (${error})`, true)]);
       return;
     }
     const { alive, stale } = partitionClaims(filterClaims(claims, filter));
@@ -307,8 +318,8 @@ export function openClaims(opts: ClaimsOptions = {}): { close: () => void } {
     const parts = [section("Running", alive, now), section("Stale claims", stale, now)].filter(
       (x): x is HTMLElement => x !== null,
     );
-    if (parts.length === 0) bodyScroll.append(status("nothing claims to be running"));
-    else bodyScroll.append(...parts);
+    kept.sweep();
+    syncChildren(bodyScroll, parts.length === 0 ? [status("nothing claims to be running")] : parts);
   }
 
   function status(text: string, err = false): HTMLElement {

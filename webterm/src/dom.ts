@@ -25,6 +25,37 @@ export function syncChildren(parent: Element, want: readonly Element[]): void {
   });
 }
 
+/**
+ * Elements kept by key across renders and rebuilt only when their signature (what
+ * they show, as a string) changes. A view that polls renders through this so an
+ * unchanged item keeps its node: clicks, hovers, scroll and selection survive.
+ * Call `sweep()` after a render to forget the keys it didn't ask for.
+ */
+export class KeyedEls<E extends Element = HTMLElement> {
+  private els = new Map<string, { sig: string; el: E }>();
+  private used = new Set<string>();
+
+  get(key: string, sig: string, build: () => E): E {
+    this.used.add(key);
+    const had = this.els.get(key);
+    if (had && had.sig === sig) return had.el;
+    const el = build();
+    this.els.set(key, { sig, el });
+    return el;
+  }
+
+  sweep(): void {
+    for (const k of this.els.keys()) if (!this.used.has(k)) this.els.delete(k);
+    this.used.clear();
+  }
+
+  /** Forget every element: the next render builds all of them anew. */
+  clear(): void {
+    this.els.clear();
+    this.used.clear();
+  }
+}
+
 /** Set text, title or class only when it differs (an equal write still restyles). */
 export function setText(e: HTMLElement, s: string): void {
   if (e.textContent !== s) e.textContent = s;

@@ -294,6 +294,55 @@ export function mountShell(appEl: HTMLElement): void {
     { passive: false },
   );
   const controls = el("div", "topbar-controls");
+  // The topbar buttons, built once (renderControls updates them); listeners read
+  // the state they act on when they fire.
+  const controlButtons = (() => {
+    const theme = el("button", "icon-btn theme-btn");
+    theme.append(icon("palette", 16));
+    theme.addEventListener("click", () => appearance.themePopover.toggle(theme));
+
+    const font = el("button", "icon-btn font-btn");
+    font.title = "Terminal font";
+    font.append(icon("type", 16));
+    font.addEventListener("click", () => appearance.fontPopover.toggle(font));
+
+    // Config inventory — skills + memory across resolution layers, token-budgeted.
+    // Scoped to the active tab's cwd when one is known, else machine-wide.
+    const config = el("button", "icon-btn config-btn");
+    config.title = "Config inventory (skills · memory)";
+    config.append(icon("sliders", 16));
+    config.addEventListener("click", () => openInspect({ cwd: activeTab()?.descriptor.cwd ?? undefined }));
+
+    // Active sessions — every session Claude claims is running, to end or sweep.
+    const claims = el("button", "icon-btn claims-btn");
+    claims.title = "Active sessions (what Claude thinks is running)";
+    claims.append(icon("pulse", 16));
+    claims.addEventListener("click", () => showClaims());
+
+    const sep = el("div", "topbar-sep");
+
+    // One toggle for the side panel (side-panel.ts): it reopens the last view; the
+    // strip along the panel's top switches between inspect, artifact and PR.
+    const sideBtn = el("button", "icon-btn side-btn");
+    sideBtn.append(icon("panel", 16));
+    sideBtn.addEventListener("click", () => {
+      const st = side.state();
+      if (st.open) closeSide();
+      else showSide(st.view);
+    });
+
+    const shelf = el("button", "icon-btn snooze-shelf-btn");
+    shelf.append(icon("clock", 16));
+    const shelfCount = el("span", "snooze-count");
+    shelf.append(shelfCount);
+    shelf.addEventListener("click", () =>
+      openSnoozeShelf(shelf, snoozes, {
+        onWake: (s) => void wakeSnooze(s, true),
+        onCancel: (s) => void cancelSnooze(s),
+      }),
+    );
+    return { theme, font, config, claims, sep, side: sideBtn, shelf, shelfCount };
+  })();
   // Find-a-tab filter (see tab-search.ts): highlights matches, dims the rest.
   const tabSearch = mountTabSearch({
     items: () =>
@@ -955,67 +1004,36 @@ export function mountShell(appEl: HTMLElement): void {
   // Top bar: global controls (theme · reach · drawer)
   // ------------------------------------------------------------------
 
+  /** Bring the topbar buttons up to date in place: syncDock() calls this on every
+   *  roster poll, and a rebuilt button eats a click that straddles the render. */
   function renderControls() {
-    controls.innerHTML = "";
+    const c = controlButtons;
+    c.theme.classList.toggle("icon-btn--active", appearance.themePopover.isOpen());
+    setTitle(c.theme, `Theme — ${appearance.scheme().name}`);
+    c.font.classList.toggle("icon-btn--active", appearance.fontPopover.isOpen());
 
-    const themeBtn = el("button", `icon-btn theme-btn${appearance.themePopover.isOpen() ? " icon-btn--active" : ""}`);
-    themeBtn.title = `Theme — ${appearance.scheme().name}`;
-    themeBtn.append(icon("palette", 16));
-    themeBtn.addEventListener("click", () => appearance.themePopover.toggle(themeBtn));
-
-    const fontBtn = el("button", `icon-btn font-btn${appearance.fontPopover.isOpen() ? " icon-btn--active" : ""}`);
-    fontBtn.title = "Terminal font";
-    fontBtn.append(icon("type", 16));
-    fontBtn.addEventListener("click", () => appearance.fontPopover.toggle(fontBtn));
-
-    // Config inventory — skills + memory across resolution layers, token-budgeted.
-    // Scoped to the active tab's cwd when one is known, else machine-wide.
-    const configBtn = el("button", "icon-btn config-btn");
-    configBtn.title = "Config inventory (skills · memory)";
-    configBtn.append(icon("sliders", 16));
-    configBtn.addEventListener("click", () =>
-      openInspect({ cwd: activeTab()?.descriptor.cwd ?? undefined }),
+    const st = side.state();
+    const viewName = { inspect: "inspect", artifact: "artifact", peek: "PR" }[st.view];
+    c.side.classList.toggle("icon-btn--active", st.open);
+    c.side.classList.toggle("side-btn--badged", !!prWatch.badge());
+    setTitle(
+      c.side,
+      (st.open ? "Hide the side panel" : `Show the side panel (${viewName})`) +
+        (prWatch.badge() ? ` · ${prWatch.badgeTitle()}` : ""),
     );
 
-    // Active sessions — every session Claude claims is running, to end or sweep.
-    const claimsBtn = el("button", "icon-btn claims-btn");
-    claimsBtn.title = "Active sessions (what Claude thinks is running)";
-    claimsBtn.append(icon("pulse", 16));
-    claimsBtn.addEventListener("click", showClaims);
-
-    const sep = el("div", "topbar-sep");
-
-    // One toggle for the side panel (side-panel.ts): it reopens the last view; the
-    // strip along the panel's top switches between inspect, artifact and PR.
-    const st = side.state();
-    const sideBtn = el("button", `icon-btn side-btn${st.open ? " icon-btn--active" : ""}`);
-    const viewName = { inspect: "inspect", artifact: "artifact", peek: "PR" }[st.view];
-    sideBtn.title = st.open ? "Hide the side panel" : `Show the side panel (${viewName})`;
-    sideBtn.append(icon("panel", 16));
-    if (prWatch.badge()) {
-      sideBtn.classList.add("side-btn--badged");
-      sideBtn.title += ` · ${prWatch.badgeTitle()}`;
-    }
-    sideBtn.addEventListener("click", () => (st.open ? closeSide() : showSide(st.view)));
-
-    controls.append(themeBtn, fontBtn, configBtn, claimsBtn, sep, sideBtn);
-
     // Snoozed-tabs shelf — only present while something is snoozed.
-    if (snoozes.length > 0) {
-      const shelfBtn = el("button", "icon-btn snooze-shelf-btn");
-      shelfBtn.title = `Snoozed tabs (${snoozes.length})`;
-      shelfBtn.append(icon("clock", 16));
-      const count = el("span", "snooze-count");
-      count.textContent = String(snoozes.length);
-      shelfBtn.append(count);
-      shelfBtn.addEventListener("click", () =>
-        openSnoozeShelf(shelfBtn, snoozes, {
-          onWake: (s) => void wakeSnooze(s, true),
-          onCancel: (s) => void cancelSnooze(s),
-        }),
-      );
-      controls.prepend(shelfBtn);
-    }
+    setTitle(c.shelf, `Snoozed tabs (${snoozes.length})`);
+    setText(c.shelfCount, String(snoozes.length));
+    syncChildren(controls, [
+      ...(snoozes.length > 0 ? [c.shelf] : []),
+      c.theme,
+      c.font,
+      c.config,
+      c.claims,
+      c.sep,
+      c.side,
+    ]);
   }
 
   function showClaims() {

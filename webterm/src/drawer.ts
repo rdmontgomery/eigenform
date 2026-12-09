@@ -54,7 +54,7 @@ import { toolView, toolsSummary } from "./toolview.ts";
 import type { ToolView } from "./toolview.ts";
 import { icon } from "./icons.ts";
 import { subscribeWatch } from "./watch.ts";
-import { el } from "./dom.ts";
+import { el, KeyedEls, syncChildren } from "./dom.ts";
 
 // ---------------------------------------------------------------------------
 // Minimal session fetch (mirrors web/src/data.ts fetchSession — do not import
@@ -227,15 +227,23 @@ export function mountDrawer(
     return !!g.assistantText || g.toolExchanges.length > 0 || !!g.systemText;
   }
 
+  /** True when every card and tool of `g` is open. */
+  function groupOpen(g: TurnGroup): boolean {
+    if (g.isLeaf) return true;
+    if (g.userText && userCollapsed(g.turnNumber)) return false;
+    if (hasAsstCard(g) && asstCollapsed(g.turnNumber)) return false;
+    return g.toolExchanges.every((_, i) => toolOpen(toolExpandKey(g.turnNumber, i)));
+  }
+
   /** True when every card and tool from group index `fromIdx` onward is open. */
   function rangeExpanded(fromIdx: number): boolean {
-    return currentGroups.slice(fromIdx).every((g) => {
-      if (g.isLeaf) return true;
-      if (g.userText && userCollapsed(g.turnNumber)) return false;
-      if (hasAsstCard(g) && asstCollapsed(g.turnNumber)) return false;
-      return g.toolExchanges.every((_, i) => toolOpen(toolExpandKey(g.turnNumber, i)));
-    });
+    return currentGroups.slice(fromIdx).every(groupOpen);
   }
+
+  /** The rendered groups' elements, by turn (render reuses an unchanged one). */
+  const keptGroups = new KeyedEls();
+  const emptyEl = el("div", "drawer-empty");
+  emptyEl.textContent = "no exchanges yet";
 
   /** Expand/collapse every card and tool from group index `fromIdx` onward. */
   function setRange(fromIdx: number, expand: boolean) {
@@ -288,17 +296,29 @@ export function mountDrawer(
     expandAllBtn.title = allOpen ? "Collapse all" : "Expand all";
     expandAllBtn.classList.toggle("drawer-expandall--open", allOpen);
 
-    body.innerHTML = "";
-
-    if (groups.length === 0) {
-      const empty = el("div", "drawer-empty");
-      empty.textContent = "no exchanges yet";
-      body.append(empty);
-    } else {
-      groups.forEach((group, idx) => {
-        body.append(renderGroup(group, idx));
-      });
-    }
+    // Each group keeps its element while what it shows is unchanged: a working
+    // session writes many times a second, and rebuilding every card cleared any
+    // text you had selected and ate clicks on the chevrons and fork button.
+    // openFrom[i]: every card and tool from group i down is open ("all below").
+    const openFrom: boolean[] = new Array(groups.length + 1).fill(true);
+    for (let i = groups.length - 1; i >= 0; i--) openFrom[i] = groupOpen(groups[i]!) && openFrom[i + 1]!;
+    const nth = new Map<string, number>();
+    const want = groups.map((group, idx) => {
+      const base = `${group.turnNumber}\0${group.isLeaf ? "leaf" : ""}`;
+      const n = (nth.get(base) ?? 0) + 1;
+      nth.set(base, n);
+      const sig = JSON.stringify([
+        group,
+        idx,
+        userCollapsed(group.turnNumber),
+        asstCollapsed(group.turnNumber),
+        group.toolExchanges.map((_, i) => toolOpen(toolExpandKey(group.turnNumber, i))),
+        openFrom[idx],
+      ]);
+      return keptGroups.get(`${base}\0${n}`, sig, () => renderGroup(group, idx));
+    });
+    keptGroups.sweep();
+    syncChildren(body, groups.length === 0 ? [emptyEl] : want);
 
     // Restore scroll position: stick if near bottom, preserve if scrolled up.
     if (wasNearBottom) {
@@ -784,8 +804,10 @@ export function mountDrawer(
     textarea.focus();
     textarea.select();
 
+    // The edit rewrote this card in place: build the cards anew on the way out.
     function cancel() {
       editingTurnNumber = null;
+      keptGroups.clear();
       render(currentGroups);
     }
 
@@ -805,6 +827,7 @@ export function mountDrawer(
       }
       editingTurnNumber = null;
       onFork(newUuid, text);
+      keptGroups.clear();
       render(currentGroups);
     }
 

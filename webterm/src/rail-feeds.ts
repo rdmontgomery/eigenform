@@ -4,7 +4,7 @@
 // HTML. Outboxes sessions submitted (the outbox gate) list first, as "approve" rows
 // that open the session.
 
-import { el, syncChildren } from "./dom.ts";
+import { el, KeyedEls, syncChildren } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { downFeeds, feedRows, formatAge, safeLink } from "./feeds.ts";
 import type { FeedRow, FeedsResponse } from "./feeds.ts";
@@ -88,17 +88,8 @@ export function mountRailFeeds(
     render();
   });
   const list = el("div", "rail-feeds-list");
-  /** A row's element and what it was built from: rebuilt only when that changes. */
-  const rowEls = new Map<string, { sig: string; el: HTMLElement }>();
-
-  function keyed(key: string, sig: string, build: () => HTMLElement, used: Set<string>): HTMLElement {
-    used.add(key);
-    const had = rowEls.get(key);
-    if (had && had.sig === sig) return had.el;
-    const made = build();
-    rowEls.set(key, { sig, el: made });
-    return made;
-  }
+  /** Each row's element, rebuilt only when what it shows changes. */
+  const kept = new KeyedEls();
 
   function render() {
     const rows = feedRows(data.feeds);
@@ -119,18 +110,17 @@ export function mountRailFeeds(
     }
 
     const now = Date.now();
-    const used = new Set<string>();
     const want: HTMLElement[] = [];
     for (const o of outboxes) {
       const sig = JSON.stringify([o.title, o.items.length, o.dir, formatAge(o.createdAt, now)]);
-      want.push(keyed(`outbox\0${o.id}`, sig, () => renderOutbox(o, now), used));
+      want.push(kept.get(`outbox\0${o.id}`, sig, () => renderOutbox(o, now)));
     }
     for (const row of rows) {
       const key = `${row.feed}\0${row.item.id}`;
       const sig = JSON.stringify([row.item, formatAge(row.item.at, now), busy, rowErrors.get(key) ?? null]);
-      want.push(keyed(`row\0${key}`, sig, () => renderRow(row, now), used));
+      want.push(kept.get(`row\0${key}`, sig, () => renderRow(row, now)));
     }
-    for (const k of rowEls.keys()) if (!used.has(k)) rowEls.delete(k);
+    kept.sweep();
     if (data.error) want.push(dimLine(data.error));
     for (const f of down) {
       const line = dimLine(`${f.name} unreachable`);
