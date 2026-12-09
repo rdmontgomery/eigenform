@@ -6,8 +6,9 @@
  *   - One reusable float instance, repositioned/repopulated as focus moves.
  *   - STATIC snapshot: the transcript is rendered once per focus via the shared
  *     drawer renderer in `live: false` mode (no SSE). Re-focusing re-fetches.
- *   - Meta header: cwd (project-tinted), last-activity, ~turn count, model, and a
- *     live marker. A Launch button commits.
+ *   - Meta header: cwd (project-tinted) and Launch, then last activity, model and
+ *     where the session runs; Pin and the copy buttons on a line of their own. The
+ *     turn count is the transcript header's (the rail's ~N counts closed turns only).
  *   - Separate from the docked inspect panel: the dock means "active session",
  *     the float means "browsing, not committed yet".
  */
@@ -26,6 +27,8 @@ export interface ForestPreviewOptions {
   /** Pin or unpin the previewed session. Without it there is no Pin button. */
   onTogglePin?: (row: RosterRow) => void;
   isPinned?: (row: RosterRow) => boolean;
+  /** True when an overstory tab holds this session: Launch then just goes to it. */
+  hasTab?: (row: RosterRow) => boolean;
 }
 
 export interface ForestPreviewHandle {
@@ -36,28 +39,36 @@ export interface ForestPreviewHandle {
   isOpen(): boolean;
   /** The key of the row currently previewed, or null. */
   currentKey(): string | null;
-  /** Redraw the Pin button (the pins changed). */
+  /** Redraw what can change under an open preview: the Pin button, where it runs. */
   refresh(): void;
   destroy(): void;
 }
 
-// Client-side model cache: focusing the same session repeatedly shouldn't refetch
-// just to label the model. Dropped only on full reload (the model rarely changes).
-const modelCache = new Map<string, string | null>();
+/** Where the previewed session runs, which decides what Launch does. */
+export type PreviewPlace = "tab" | "running" | "elsewhere" | "stopped";
 
-async function fetchModel(uuid: string): Promise<string | null> {
-  if (modelCache.has(uuid)) return modelCache.get(uuid) ?? null;
-  try {
-    const res = await fetch(`/api/session/${encodeURIComponent(uuid)}/json`);
-    if (!res.ok) return null;
-    const j = (await res.json()) as { model?: string | null };
-    const m = j.model ?? null;
-    modelCache.set(uuid, m);
-    return m;
-  } catch {
-    return null;
-  }
+export function previewPlace(row: Pick<RosterRow, "liveness">, inTab: boolean): PreviewPlace {
+  if (inTab) return "tab";
+  if (row.liveness === "eigenform") return "running";
+  if (row.liveness === "external") return "elsewhere";
+  return "stopped";
 }
+
+/** The status line and the Launch label for each place. */
+export const PLACE_TEXT: Record<PreviewPlace, { status: string; title: string; launch: string }> = {
+  tab: { status: "open in a tab", title: "An overstory tab holds this session", launch: "Go to tab ⏎" },
+  running: {
+    status: "running · no tab",
+    title: "Running in eigenform with no tab open: Attach opens one on it",
+    launch: "Attach ⏎",
+  },
+  elsewhere: {
+    status: "running outside eigenform",
+    title: "A claude outside eigenform has this session open; resuming starts a second one",
+    launch: "Resume ⏎",
+  },
+  stopped: { status: "", title: "", launch: "Resume ⏎" },
+};
 
 /** "claude-opus-4-8" → "Opus 4.8"; unknown ids degrade to a tidy fallback. */
 export function prettyModel(id: string | null): string {
@@ -99,19 +110,18 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
   const cwdEl = el("div", "forest-preview-cwd");
   const metaEl = el("div", "forest-preview-meta");
   const recencyEl = el("span", "forest-preview-recency");
-  const countEl = el("span", "forest-preview-count");
   const modelEl = el("span", "forest-preview-model");
-  const liveEl = el("span", "forest-preview-live");
-  metaEl.append(recencyEl, countEl, modelEl, liveEl);
+  const placeEl = el("span", "forest-preview-place");
+  metaEl.append(recencyEl, modelEl, placeEl);
 
   const launchBtn = el("button", "forest-preview-launch");
   launchBtn.type = "button";
-  launchBtn.textContent = "Launch ⏎";
 
   /** A button that copies `pick(row)` from the previewed row, hidden when that is empty. */
   function copyButton(label: string, pick: (row: RosterRow) => string | undefined) {
     const btn = el("button", "forest-preview-copy");
     btn.type = "button";
+    btn.dataset.copy = label;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reset = () => {
       clearTimeout(timer);
@@ -126,7 +136,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
       const key = currentRow?.key;
       void copyText(value).then((ok) => {
         if (currentRow?.key !== key) return;
-        btn.textContent = ok ? "Copied" : "Copy failed";
+        btn.textContent = ok ? "copied ✓" : "failed";
         clearTimeout(timer);
         timer = setTimeout(reset, 1200);
       });
@@ -134,10 +144,10 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     return { btn, reset, stop: () => clearTimeout(timer) };
   }
 
-  const copyName = copyButton("Copy peer", (row) => row.peer);
-  const copyId = copyButton("Copy id", (row) => row.uuid);
+  const copyName = copyButton("peer", (row) => row.peer);
+  const copyId = copyButton("id", (row) => row.uuid);
   // The uuid, not the peer name: the link should outlive the running session.
-  const copyLink = copyButton("Copy link", (row) =>
+  const copyLink = copyButton("link", (row) =>
     row.uuid ? `${location.origin}/s/${row.uuid}` : undefined,
   );
   const pinBtn = el("button", "forest-preview-copy forest-preview-pin");
@@ -155,8 +165,13 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
       : "Keep this session at the top of the rail";
     pinBtn.classList.toggle("forest-preview-pin--on", on);
   }
+  // Pin, then the copies as one segmented group: "copy  peer | id | link".
+  const copyGroup = el("div", "forest-preview-copygroup");
+  const copyLabel = el("span", "forest-preview-copylabel");
+  copyLabel.textContent = "copy";
+  copyGroup.append(copyLabel, copyName.btn, copyId.btn, copyLink.btn);
   const copies = el("div", "forest-preview-copies");
-  copies.append(pinBtn, copyName.btn, copyId.btn, copyLink.btn);
+  copies.append(pinBtn, copyGroup);
 
   head.append(cwdEl, metaEl, copies, launchBtn);
 
@@ -174,14 +189,26 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     bodyHost.innerHTML = "";
   }
 
+  function renderPlace() {
+    const row = currentRow;
+    if (!row) return;
+    const text = PLACE_TEXT[previewPlace(row, !!opts.hasTab?.(row))];
+    placeEl.textContent = text.status;
+    placeEl.title = text.title;
+    launchBtn.textContent = text.launch;
+  }
+
   function renderMeta(row: RosterRow) {
-    cwdEl.textContent = row.cwd ?? row.cwdChip;
+    // The marks keep a path's slashes in place under the rtl that clips its head.
+    cwdEl.textContent = `\u200e${row.cwd ?? row.cwdChip}\u200e`;
+    cwdEl.title = row.cwd ?? row.cwdChip;
     // Project tint mirrors the rail/tab coloring (color = project).
     cwdEl.style.setProperty("--row-ink", `var(--ink-${inkFor(row.cwd ?? row.cwdChip)})`);
-    recencyEl.textContent = relativeRecency(row.recency, Date.now());
-    countEl.textContent = row.msgCount !== undefined ? `~${row.msgCount} turns` : "";
+    const ago = relativeRecency(row.recency, Date.now());
+    recencyEl.textContent = ago === "just now" || !ago ? ago : `${ago} ago`;
+    recencyEl.title = `last active ${new Date(row.recency).toLocaleString()}`;
     modelEl.textContent = "";
-    liveEl.textContent = row.live ? "live" : "";
+    renderPlace();
     copyName.reset();
     copyId.reset();
     copyLink.reset();
@@ -197,16 +224,18 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     if (row.uuid) {
       const uuid = row.uuid;
       // Static transcript via the shared drawer renderer (no SSE).
+      // The model comes from the drawer's own fetch of the transcript.
       drawer = mountDrawer(
         bodyHost,
         uuid,
         (newUuid, text) => opts.onFork?.(newUuid, text),
-        { live: false },
+        {
+          live: false,
+          onLoad: (session) => {
+            if (open && currentRow?.uuid === uuid) modelEl.textContent = prettyModel(session.model ?? null);
+          },
+        },
       );
-      // Model needs the JSON payload; fetch async and fill in if still current.
-      void fetchModel(uuid).then((m) => {
-        if (open && currentRow?.uuid === uuid) modelEl.textContent = prettyModel(m);
-      });
     } else {
       const note = el("div", "forest-preview-empty");
       note.textContent = "session still initializing — no transcript yet";
@@ -260,7 +289,10 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     hide,
     isOpen: () => open,
     currentKey: () => currentRow?.key ?? null,
-    refresh: renderPin,
+    refresh() {
+      renderPin();
+      renderPlace();
+    },
     destroy() {
       copyName.stop();
       copyId.stop();

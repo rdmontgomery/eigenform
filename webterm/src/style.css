@@ -812,10 +812,12 @@ a.rail-feed-title:hover { text-decoration: underline; }
   box-shadow: 0 12px 40px -8px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
+/* Path and Launch, then the meta line, then Pin and the copy group on their own
+   line: one row of everything pushed Launch out past the float's right edge. */
 .forest-preview-head {
   display: grid;
-  grid-template-columns: 1fr auto auto;
-  grid-template-areas: "cwd copy launch" "meta copy launch";
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "cwd launch" "meta launch" "copy copy";
   align-items: center;
   column-gap: 10px;
   row-gap: 2px;
@@ -838,11 +840,15 @@ a.rail-feed-title:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 9.5px;
   color: var(--tx-faint);
+  white-space: nowrap;
 }
-.forest-preview-live:not(:empty) { color: var(--st-success); }
+.forest-preview-meta > :empty { display: none; }
+.forest-preview-place { color: var(--st-success); }
 .forest-preview-launch {
   grid-area: launch;
   font-family: var(--font-mono);
@@ -862,16 +868,18 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .forest-preview-copies {
   grid-area: copy;
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
 }
 .forest-preview-copy {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--tx-2);
   background: transparent;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 5px 9px;
+  border-radius: 6px;
+  padding: 3px 8px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -879,6 +887,31 @@ a.rail-feed-title:hover { text-decoration: underline; }
   color: var(--tx);
   border-color: var(--tx-faint);
 }
+.forest-preview-copy[hidden] { display: none; }
+/* "copy  peer | id | link": one bordered strip, segments split by hairlines. */
+.forest-preview-copygroup {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.forest-preview-copylabel {
+  display: flex;
+  align-items: center;
+  padding: 0 7px 0 8px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--tx-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.forest-preview-copygroup .forest-preview-copy {
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+}
+.forest-preview-copygroup .forest-preview-copy:hover { background: var(--raised-2); }
 .forest-preview-body {
   flex: 1;
   min-height: 0;

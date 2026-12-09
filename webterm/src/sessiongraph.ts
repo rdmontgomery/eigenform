@@ -288,6 +288,9 @@ export function mountSessionGraph(hostEl: HTMLElement, deps: SessionGraphDeps): 
     body.append(scene);
   }
 
+  /** What the body last drew, so an unchanged push leaves it alone. */
+  let drawn = "";
+
   function render() {
     for (const b of toggle.querySelectorAll<HTMLButtonElement>(".sgraph-view")) {
       b.classList.toggle("sgraph-view--on", b.dataset.view === view);
@@ -306,6 +309,18 @@ export function mountSessionGraph(hostEl: HTMLElement, deps: SessionGraphDeps): 
     }
     summary.textContent = text;
     if (collapsed) return;
+    // Forest pushes re-render several times a second while sessions work; a rebuilt
+    // body eats a click on a node that straddles the render. Redraw only when what
+    // the body shows changed.
+    const sig = JSON.stringify([
+      graph,
+      view,
+      active,
+      graph.nodes.map((n) => nodeStatus(n, n.ghost ? null : deps.statusOf(n.id))),
+      view === "messages" ? [body.clientWidth, body.clientHeight] : null,
+    ]);
+    if (sig === drawn) return;
+    drawn = sig;
     const scroll = body.scrollTop;
     body.replaceChildren();
     body.classList.toggle("sgraph-body--ring", view === "messages");

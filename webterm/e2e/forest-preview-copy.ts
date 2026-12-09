@@ -1,5 +1,5 @@
-// The forest preview's "Copy peer" and "Copy id" buttons copy the previewed
-// session's peer name and uuid, and say so. A session with no peer name (not
+// The forest preview's copy group (peer · id · link) copies the previewed
+// session's peer name, uuid and link, and says so. A session with no peer name (not
 // running) gets no peer button. The test origin is not a
 // secure context, so this exercises the execCommand fallback a webview needs.
 //
@@ -86,30 +86,44 @@ after(async () => {
 
 const copied = () => page.evaluate(() => (window as unknown as { copied: string }).copied);
 
-test("Copy peer and Copy id copy the previewed session's peer name and uuid", async () => {
+test("copy peer and copy id copy the previewed session's peer name and uuid", async () => {
   await page.click(".rail-row-label:text-is('copy me')");
-  const name = page.locator(".forest-preview-copy:text-is('Copy peer')");
-  const id = page.locator(".forest-preview-copy:text-is('Copy id')");
+  const name = page.locator("[data-copy=peer]");
+  const id = page.locator("[data-copy=id]");
   await id.waitFor({ state: "visible" });
   assert.equal(await id.getAttribute("title"), UUID);
 
   await name.click();
-  await page.waitForSelector(".forest-preview-copy:text-is('Copied')");
+  await page.waitForSelector("[data-copy=peer]:text-is('copied ✓')");
   assert.equal(await copied(), "eigenform-7");
 
   await id.click();
   assert.equal(await copied(), UUID);
 
-  await page.locator(".forest-preview-copy:text-is('Copy link')").click();
+  await page.locator("[data-copy=link]").click();
   assert.equal(await copied(), `${ORIGIN}/s/${UUID}`);
   assert.ok(await page.isVisible(".forest-preview"), "copying leaves the preview open");
   if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
-  await page.waitForSelector(".forest-preview-copy:text-is('Copy peer')", { timeout: 3000 });
-  await page.waitForSelector(".forest-preview-copy:text-is('Copy id')", { timeout: 3000 });
+  await page.waitForSelector("[data-copy=peer]:text-is('peer')", { timeout: 3000 });
+  await page.waitForSelector("[data-copy=id]:text-is('id')", { timeout: 3000 });
 });
 
-test("a session with no peer name shows only Copy id", async () => {
+test("a session with no peer name has no copy peer", async () => {
   await page.click(".rail-row-label:text-is('asleep')");
-  await page.locator(".forest-preview-copy:text-is('Copy id')").waitFor({ state: "visible" });
-  assert.equal(await page.isVisible(".forest-preview-copy:text-is('Copy peer')"), false);
+  await page.locator("[data-copy=id]").waitFor({ state: "visible" });
+  assert.equal(await page.isVisible("[data-copy=peer]"), false);
+});
+
+test("the header fits: Launch sits inside the float, and no stale turn count", async () => {
+  await page.click(".rail-row-label:text-is('copy me')");
+  await page.locator(".forest-preview-launch").waitFor({ state: "visible" });
+  const float = (await page.locator(".forest-preview").boundingBox())!;
+  const launch = (await page.locator(".forest-preview-launch").boundingBox())!;
+  assert.ok(launch.x + launch.width <= float.x + float.width, `Launch ends at ${launch.x + launch.width}, float at ${float.x + float.width}`);
+  const head = await page.locator(".forest-preview-head").evaluate((h) => h.scrollWidth - h.clientWidth);
+  assert.equal(head, 0, "the header overflows sideways");
+  assert.doesNotMatch(await page.locator(".forest-preview-meta").innerText(), /turns/);
+  // Not running and no tab: Launch resumes it, and the meta says nothing about where it runs.
+  assert.equal(await page.locator(".forest-preview-launch").innerText(), "Resume ⏎");
+  assert.equal(await page.locator(".forest-preview-place").innerText(), "");
 });

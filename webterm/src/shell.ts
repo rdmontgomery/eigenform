@@ -87,7 +87,7 @@ import { cacheClock, dotClasses, dotTitle, inkVar } from "./status.ts";
 import { icon } from "./icons.ts";
 import { openInspect } from "./inspect.ts";
 import { openClaims } from "./claims.ts";
-import { el, makeDragHandle } from "./dom.ts";
+import { el, makeDragHandle, setClass, setText, setTitle, syncChildren } from "./dom.ts";
 import { mountTabSearch } from "./tab-search.ts";
 import { fetchPins, setPinned } from "./pins.ts";
 import { sessionLinkRef } from "./focus.ts";
@@ -144,6 +144,24 @@ interface TabEntry {
    * Never saved.
    */
   pending: boolean;
+}
+
+/** One tab's element in the strip and the parts renderOverstory updates in place. */
+interface TabView {
+  tab: HTMLDivElement;
+  badge: HTMLSpanElement;
+  termIco: HTMLSpanElement;
+  textEl: HTMLSpanElement;
+  labelEl: HTMLSpanElement;
+  subEl: HTMLSpanElement;
+  clockEl: HTMLSpanElement;
+  ok: HTMLButtonElement;
+  snooze: HTMLButtonElement;
+  close: HTMLButtonElement;
+  /** The search classes it carries now, to take off when they change. */
+  searchCls: string[];
+  /** The approved PR its ✓ opens, if any. */
+  approvedPr: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +257,13 @@ export function mountShell(appEl: HTMLElement): void {
   railBtnIcon.style.transform = "scaleX(-1)"; // left-panel reading of the icon
   railBtn.append(railBtnIcon);
   const overstory = el("div", "overstory");
+  // The strip's elements live across renders (renderOverstory): one per tab, plus "+".
+  const tabViews = new Map<TabEntry, TabView>();
+  let overstorySoon: number | null = null;
+  const plusBtn = el("button", "tab-new");
+  plusBtn.title = "Open new session (fuzzy launcher)";
+  plusBtn.append(icon("plus", 16));
+  plusBtn.addEventListener("click", () => openPicker(plusBtn));
   // Drop on the overstory's empty background (past the last tab) — append the
   // dragged tab at the end. Per-tab drop handlers (in renderOverstory) target
   // e.target === a .tab element, so this only fires on the bare overstory.
@@ -269,6 +294,55 @@ export function mountShell(appEl: HTMLElement): void {
     { passive: false },
   );
   const controls = el("div", "topbar-controls");
+  // The topbar buttons, built once (renderControls updates them); listeners read
+  // the state they act on when they fire.
+  const controlButtons = (() => {
+    const theme = el("button", "icon-btn theme-btn");
+    theme.append(icon("palette", 16));
+    theme.addEventListener("click", () => appearance.themePopover.toggle(theme));
+
+    const font = el("button", "icon-btn font-btn");
+    font.title = "Terminal font";
+    font.append(icon("type", 16));
+    font.addEventListener("click", () => appearance.fontPopover.toggle(font));
+
+    // Config inventory — skills + memory across resolution layers, token-budgeted.
+    // Scoped to the active tab's cwd when one is known, else machine-wide.
+    const config = el("button", "icon-btn config-btn");
+    config.title = "Config inventory (skills · memory)";
+    config.append(icon("sliders", 16));
+    config.addEventListener("click", () => openInspect({ cwd: activeTab()?.descriptor.cwd ?? undefined }));
+
+    // Active sessions — every session Claude claims is running, to end or sweep.
+    const claims = el("button", "icon-btn claims-btn");
+    claims.title = "Active sessions (what Claude thinks is running)";
+    claims.append(icon("pulse", 16));
+    claims.addEventListener("click", () => showClaims());
+
+    const sep = el("div", "topbar-sep");
+
+    // One toggle for the side panel (side-panel.ts): it reopens the last view; the
+    // strip along the panel's top switches between inspect, artifact and PR.
+    const sideBtn = el("button", "icon-btn side-btn");
+    sideBtn.append(icon("panel", 16));
+    sideBtn.addEventListener("click", () => {
+      const st = side.state();
+      if (st.open) closeSide();
+      else showSide(st.view);
+    });
+
+    const shelf = el("button", "icon-btn snooze-shelf-btn");
+    shelf.append(icon("clock", 16));
+    const shelfCount = el("span", "snooze-count");
+    shelf.append(shelfCount);
+    shelf.addEventListener("click", () =>
+      openSnoozeShelf(shelf, snoozes, {
+        onWake: (s) => void wakeSnooze(s, true),
+        onCancel: (s) => void cancelSnooze(s),
+      }),
+    );
+    return { theme, font, config, claims, sep, side: sideBtn, shelf, shelfCount };
+  })();
   // Find-a-tab filter (see tab-search.ts): highlights matches, dims the rest.
   const tabSearch = mountTabSearch({
     items: () =>
@@ -930,67 +1004,36 @@ export function mountShell(appEl: HTMLElement): void {
   // Top bar: global controls (theme · reach · drawer)
   // ------------------------------------------------------------------
 
+  /** Bring the topbar buttons up to date in place: syncDock() calls this on every
+   *  roster poll, and a rebuilt button eats a click that straddles the render. */
   function renderControls() {
-    controls.innerHTML = "";
+    const c = controlButtons;
+    c.theme.classList.toggle("icon-btn--active", appearance.themePopover.isOpen());
+    setTitle(c.theme, `Theme — ${appearance.scheme().name}`);
+    c.font.classList.toggle("icon-btn--active", appearance.fontPopover.isOpen());
 
-    const themeBtn = el("button", `icon-btn theme-btn${appearance.themePopover.isOpen() ? " icon-btn--active" : ""}`);
-    themeBtn.title = `Theme — ${appearance.scheme().name}`;
-    themeBtn.append(icon("palette", 16));
-    themeBtn.addEventListener("click", () => appearance.themePopover.toggle(themeBtn));
-
-    const fontBtn = el("button", `icon-btn font-btn${appearance.fontPopover.isOpen() ? " icon-btn--active" : ""}`);
-    fontBtn.title = "Terminal font";
-    fontBtn.append(icon("type", 16));
-    fontBtn.addEventListener("click", () => appearance.fontPopover.toggle(fontBtn));
-
-    // Config inventory — skills + memory across resolution layers, token-budgeted.
-    // Scoped to the active tab's cwd when one is known, else machine-wide.
-    const configBtn = el("button", "icon-btn config-btn");
-    configBtn.title = "Config inventory (skills · memory)";
-    configBtn.append(icon("sliders", 16));
-    configBtn.addEventListener("click", () =>
-      openInspect({ cwd: activeTab()?.descriptor.cwd ?? undefined }),
+    const st = side.state();
+    const viewName = { inspect: "inspect", artifact: "artifact", peek: "PR" }[st.view];
+    c.side.classList.toggle("icon-btn--active", st.open);
+    c.side.classList.toggle("side-btn--badged", !!prWatch.badge());
+    setTitle(
+      c.side,
+      (st.open ? "Hide the side panel" : `Show the side panel (${viewName})`) +
+        (prWatch.badge() ? ` · ${prWatch.badgeTitle()}` : ""),
     );
 
-    // Active sessions — every session Claude claims is running, to end or sweep.
-    const claimsBtn = el("button", "icon-btn claims-btn");
-    claimsBtn.title = "Active sessions (what Claude thinks is running)";
-    claimsBtn.append(icon("pulse", 16));
-    claimsBtn.addEventListener("click", showClaims);
-
-    const sep = el("div", "topbar-sep");
-
-    // One toggle for the side panel (side-panel.ts): it reopens the last view; the
-    // strip along the panel's top switches between inspect, artifact and PR.
-    const st = side.state();
-    const sideBtn = el("button", `icon-btn side-btn${st.open ? " icon-btn--active" : ""}`);
-    const viewName = { inspect: "inspect", artifact: "artifact", peek: "PR" }[st.view];
-    sideBtn.title = st.open ? "Hide the side panel" : `Show the side panel (${viewName})`;
-    sideBtn.append(icon("panel", 16));
-    if (prWatch.badge()) {
-      sideBtn.classList.add("side-btn--badged");
-      sideBtn.title += ` · ${prWatch.badgeTitle()}`;
-    }
-    sideBtn.addEventListener("click", () => (st.open ? closeSide() : showSide(st.view)));
-
-    controls.append(themeBtn, fontBtn, configBtn, claimsBtn, sep, sideBtn);
-
     // Snoozed-tabs shelf — only present while something is snoozed.
-    if (snoozes.length > 0) {
-      const shelfBtn = el("button", "icon-btn snooze-shelf-btn");
-      shelfBtn.title = `Snoozed tabs (${snoozes.length})`;
-      shelfBtn.append(icon("clock", 16));
-      const count = el("span", "snooze-count");
-      count.textContent = String(snoozes.length);
-      shelfBtn.append(count);
-      shelfBtn.addEventListener("click", () =>
-        openSnoozeShelf(shelfBtn, snoozes, {
-          onWake: (s) => void wakeSnooze(s, true),
-          onCancel: (s) => void cancelSnooze(s),
-        }),
-      );
-      controls.prepend(shelfBtn);
-    }
+    setTitle(c.shelf, `Snoozed tabs (${snoozes.length})`);
+    setText(c.shelfCount, String(snoozes.length));
+    syncChildren(controls, [
+      ...(snoozes.length > 0 ? [c.shelf] : []),
+      c.theme,
+      c.font,
+      c.config,
+      c.claims,
+      c.sep,
+      c.side,
+    ]);
   }
 
   function showClaims() {
@@ -1010,156 +1053,182 @@ export function mountShell(appEl: HTMLElement): void {
 
   // The overstory is fully rebuilt on every renderOverstory call; appearance is
   // derived from the model (TabEntry), so rebuilds carry no stale-DOM risk.
+  /**
+   * Draw the strip. Each tab keeps its element across renders (keyed by its entry,
+   * whose id can change when its pty is first known) and is updated in place: the
+   * roster poll re-renders every 3s, and swapping the node under the pointer would
+   * eat a click whose press and release straddled the poll, and drop a hover tooltip.
+   */
   function renderOverstory() {
-    // Emptying the strip clamps its scroll to 0; put it back after the rebuild, or
-    // every re-render (a click, the 3s roster poll) snaps scrolled rows to the top.
-    const { scrollTop, scrollLeft } = overstory;
-    overstory.innerHTML = "";
-    tabSearch.sync();
-    for (const t of tabs) {
-      const tab = el("div", "tab");
-      tab.dataset.tabId = t.id;
-      const item = t.dead ? undefined : forestItemFor(t);
-      const peer = item?.peer ?? null;
-      const ago = item?.lastPromptAt ? relativeRecency(item.lastPromptAt, Date.now()) : "";
-      const sent = ago ? `last message ${ago === "just now" ? ago : `${ago} ago`}` : null;
-      tab.title = [t.descriptor.label, peer, t.descriptor.cwd, sent].filter(Boolean).join("\n");
-      tab.classList.add(...tabSearch.classFor(t.id));
-      // Every tab carries its project ink (the subtitle uses it); only the
-      // active tab turns it into the top border.
-      tab.style.setProperty("--tab-ink", inkVar(t.descriptor.cwd, t.descriptor.label));
-      if (t.id === activeTabId) tab.classList.add("tab--active");
-      if (t.dead) tab.classList.add("tab--dead");
-      if (t.woke) tab.classList.add("tab--woke");
-
-      // Drag-to-reorder: native HTML5 DnD, no library. The dragged tab's id
-      // rides in dragTabId (closure state) rather than dataTransfer alone,
-      // since dataTransfer.getData is unreadable during dragover in some
-      // browsers — we only need it for the drop itself.
-      tab.draggable = true;
-      tab.addEventListener("dragstart", (e) => {
-        dragTabId = t.id;
-        tab.classList.add("tab--dragging");
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", t.id);
-        }
-      });
-      tab.addEventListener("dragend", () => {
-        dragTabId = null;
-        tab.classList.remove("tab--dragging");
-        for (const el of overstory.querySelectorAll(".tab--drag-before, .tab--drag-after")) {
-          el.classList.remove("tab--drag-before", "tab--drag-after");
-        }
-      });
-      tab.addEventListener("dragover", (e) => {
-        if (!dragTabId || dragTabId === t.id) return;
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-        const rect = tab.getBoundingClientRect();
-        const before = e.clientX - rect.left < rect.width / 2;
-        tab.classList.toggle("tab--drag-before", before);
-        tab.classList.toggle("tab--drag-after", !before);
-      });
-      tab.addEventListener("dragleave", () => {
-        tab.classList.remove("tab--drag-before", "tab--drag-after");
-      });
-      tab.addEventListener("drop", (e) => {
-        e.preventDefault();
-        const before = tab.classList.contains("tab--drag-before");
-        tab.classList.remove("tab--drag-before", "tab--drag-after");
-        const draggedId = dragTabId;
-        dragTabId = null;
-        if (!draggedId) return;
-        applyTabOrder(reorderTabs(tabs.map((x) => x.id), draggedId, t.id, before));
-        saveTabs();
-        renderOverstory();
-      });
-
-      // Tabs are always eigenform-spawned (you can only open a tab on an
-      // attachable pty); a dead/exited pty has no live process.
-      const tabLiveness: Liveness = t.dead || t.state === "exited" ? "none" : "eigenform";
-      const tabActivity = ptyActivity(t.state);
-      const badge = el("span", dotClasses(tabActivity, tabLiveness));
-      badge.title = dotTitle(tabActivity, tabLiveness);
-
-      // Two-line text stack: title, then the peer name other sessions message it
-      // by, or the launch dir (like the rail's chip) when it has none.
-      const textEl = el("span", "tab-text");
-      const labelEl = el("span", "tab-label");
-      labelEl.textContent = t.descriptor.label;
-      textEl.append(labelEl);
-      const sub = peer ?? tabSubtitle(t.descriptor.cwd, t.descriptor.label);
-      if (sub) {
-        const subEl = el("span", "tab-sub");
-        subEl.textContent = sub;
-        textEl.append(subEl);
-      }
-
-      const snooze = el("button", "tab-snooze");
-      snooze.title = "Snooze — close now, reopen later";
-      snooze.append(icon("clock", 11, 2));
-      snooze.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openSnoozeMenu(snooze, t.descriptor.label, (until) => void snoozeTab(t.id, until));
-      });
-
-      const close = el("button", "tab-close");
-      close.title =
-        "Close — ends the session if it's finished, else leaves it running · Shift: end it now";
-      close.append(icon("x", 11, 2));
-      close.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (e.shiftKey) void killTab(t.id);
-        else closeAndEndIfIdle(t.id);
-      });
-
-      tab.append(badge);
-      if (t.descriptor.kind === "terminal") {
-        const termIco = el("span", "tab-kind-ico");
-        termIco.title = "Plain terminal — no transcript";
-        termIco.append(icon("terminal", 11, 2));
-        tab.append(termIco);
-      }
-      tab.append(textEl);
-      // Prompt-cache clock: time since the session's last API response, so a tab
-      // nearing its TTL reads before the next prompt pays to re-write the context.
-      // Refreshed by the roster poll's re-render (every 3s), so it needs no timer.
-      const clock = item
-        ? cacheClock(item.cacheAt, item.cacheTtl, item.state === "working", Date.now())
-        : null;
-      if (clock) {
-        const clockEl = el("span", `tab-cache tab-cache--${clock.level}`);
-        clockEl.textContent = clock.text;
-        clockEl.title = clock.title;
-        tab.append(clockEl);
-      }
-      // A PR this session worked on just got approved (pr-watch.ts): a ✓ that opens it.
-      const approvedPr = tabPrUrls(t).find((u) => prWatch.isFresh(u));
-      if (approvedPr) {
-        const ok = el("button", "tab-approved");
-        ok.textContent = "✓";
-        ok.title = "Its PR was approved — open it";
-        ok.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const target = peekTarget(approvedPr);
-          if (target) openPeek(target);
-        });
-        tab.append(ok);
-      }
-      tab.append(snooze, close);
-      tab.addEventListener("click", () => activateTab(t.id));
-      overstory.append(tab);
+    if (overstorySoon !== null) {
+      cancelAnimationFrame(overstorySoon);
+      overstorySoon = null;
     }
-
-    const plusBtn = el("button", "tab-new");
-    plusBtn.title = "Open new session (fuzzy launcher)";
-    plusBtn.append(icon("plus", 16));
-    plusBtn.addEventListener("click", () => openPicker(plusBtn));
-    overstory.append(plusBtn);
-    overstory.scrollTop = scrollTop;
-    overstory.scrollLeft = scrollLeft;
+    tabSearch.sync();
+    for (const [t, v] of tabViews) {
+      if (tabs.includes(t)) continue;
+      tabViews.delete(t);
+      v.tab.remove();
+    }
+    syncChildren(overstory, [...tabs.map((t) => updateTabView(t, tabViews.get(t) ?? makeTabView(t))), plusBtn]);
     tabCanvas.refresh();
+  }
+
+  /** Coalesce a burst of renders (every tab reconnecting at once) into one per frame. */
+  function renderOverstorySoon() {
+    overstorySoon ??= requestAnimationFrame(() => {
+      overstorySoon = null;
+      renderOverstory();
+    });
+  }
+
+  /** A tab's element, built once; listeners read the entry when they fire. */
+  function makeTabView(t: TabEntry): TabView {
+    const tab = el("div", "tab");
+    // Drag-to-reorder: native HTML5 DnD, no library. The dragged tab's id
+    // rides in dragTabId (closure state) rather than dataTransfer alone,
+    // since dataTransfer.getData is unreadable during dragover in some
+    // browsers — we only need it for the drop itself.
+    tab.draggable = true;
+    tab.addEventListener("dragstart", (e) => {
+      dragTabId = t.id;
+      tab.classList.add("tab--dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", t.id);
+      }
+    });
+    tab.addEventListener("dragend", () => {
+      dragTabId = null;
+      tab.classList.remove("tab--dragging");
+      for (const el of overstory.querySelectorAll(".tab--drag-before, .tab--drag-after")) {
+        el.classList.remove("tab--drag-before", "tab--drag-after");
+      }
+    });
+    tab.addEventListener("dragover", (e) => {
+      if (!dragTabId || dragTabId === t.id) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const rect = tab.getBoundingClientRect();
+      const before = e.clientX - rect.left < rect.width / 2;
+      tab.classList.toggle("tab--drag-before", before);
+      tab.classList.toggle("tab--drag-after", !before);
+    });
+    tab.addEventListener("dragleave", () => {
+      tab.classList.remove("tab--drag-before", "tab--drag-after");
+    });
+    tab.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const before = tab.classList.contains("tab--drag-before");
+      tab.classList.remove("tab--drag-before", "tab--drag-after");
+      const draggedId = dragTabId;
+      dragTabId = null;
+      if (!draggedId) return;
+      applyTabOrder(reorderTabs(tabs.map((x) => x.id), draggedId, t.id, before));
+      saveTabs();
+      renderOverstory();
+    });
+
+    const badge = el("span");
+    const termIco = el("span", "tab-kind-ico");
+    termIco.title = "Plain terminal — no transcript";
+    termIco.append(icon("terminal", 11, 2));
+
+    // Two-line text stack: title, then the peer name other sessions message it
+    // by, or the launch dir (like the rail's chip) when it has none.
+    const textEl = el("span", "tab-text");
+    const labelEl = el("span", "tab-label");
+    const subEl = el("span", "tab-sub");
+
+    const snooze = el("button", "tab-snooze");
+    snooze.title = "Snooze — close now, reopen later";
+    snooze.append(icon("clock", 11, 2));
+    snooze.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openSnoozeMenu(snooze, t.descriptor.label, (until) => void snoozeTab(t.id, until));
+    });
+
+    const close = el("button", "tab-close");
+    close.title =
+      "Close — ends the session if it's finished, else leaves it running · Shift: end it now";
+    close.append(icon("x", 11, 2));
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (e.shiftKey) void killTab(t.id);
+      else closeAndEndIfIdle(t.id);
+    });
+
+    const clockEl = el("span");
+    // A PR this session worked on just got approved (pr-watch.ts): a ✓ that opens it.
+    const ok = el("button", "tab-approved");
+    ok.textContent = "✓";
+    ok.title = "Its PR was approved — open it";
+    const v: TabView = { tab, badge, termIco, textEl, labelEl, subEl, clockEl, ok, snooze, close, searchCls: [], approvedPr: null };
+    ok.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = v.approvedPr ? peekTarget(v.approvedPr) : null;
+      if (target) openPeek(target);
+    });
+    tab.addEventListener("click", () => activateTab(t.id));
+    tabViews.set(t, v);
+    return v;
+  }
+
+  function updateTabView(t: TabEntry, v: TabView): HTMLElement {
+    const { tab } = v;
+    tab.dataset.tabId = t.id;
+    const item = t.dead ? undefined : forestItemFor(t);
+    const peer = item?.peer ?? null;
+    const ago = item?.lastPromptAt ? relativeRecency(item.lastPromptAt, Date.now()) : "";
+    const sent = ago ? `last message ${ago === "just now" ? ago : `${ago} ago`}` : null;
+    setTitle(tab, [t.descriptor.label, peer, t.descriptor.cwd, sent].filter(Boolean).join("\n"));
+    const searchCls = tabSearch.classFor(t.id);
+    for (const c of v.searchCls) if (!searchCls.includes(c)) tab.classList.remove(c);
+    tab.classList.add(...searchCls);
+    v.searchCls = searchCls;
+    // Every tab carries its project ink (the subtitle uses it); only the
+    // active tab turns it into the top border.
+    const ink = inkVar(t.descriptor.cwd, t.descriptor.label);
+    if (tab.style.getPropertyValue("--tab-ink") !== ink) tab.style.setProperty("--tab-ink", ink);
+    tab.classList.toggle("tab--active", t.id === activeTabId);
+    tab.classList.toggle("tab--dead", t.dead);
+    tab.classList.toggle("tab--woke", t.woke);
+
+    // Tabs are always eigenform-spawned (you can only open a tab on an
+    // attachable pty); a dead/exited pty has no live process.
+    const tabLiveness: Liveness = t.dead || t.state === "exited" ? "none" : "eigenform";
+    const tabActivity = ptyActivity(t.state);
+    setClass(v.badge, dotClasses(tabActivity, tabLiveness));
+    setTitle(v.badge, dotTitle(tabActivity, tabLiveness));
+
+    setText(v.labelEl, t.descriptor.label);
+    const sub = peer ?? tabSubtitle(t.descriptor.cwd, t.descriptor.label);
+    if (sub) setText(v.subEl, sub);
+    syncChildren(v.textEl, sub ? [v.labelEl, v.subEl] : [v.labelEl]);
+
+    // Prompt-cache clock: time since the session's last API response, so a tab
+    // nearing its TTL reads before the next prompt pays to re-write the context.
+    // Refreshed by the roster poll's re-render (every 3s), so it needs no timer.
+    const clock = item
+      ? cacheClock(item.cacheAt, item.cacheTtl, item.state === "working", Date.now())
+      : null;
+    if (clock) {
+      setClass(v.clockEl, `tab-cache tab-cache--${clock.level}`);
+      setText(v.clockEl, clock.text);
+      setTitle(v.clockEl, clock.title);
+    }
+    v.approvedPr = tabPrUrls(t).find((u) => prWatch.isFresh(u)) ?? null;
+
+    syncChildren(tab, [
+      v.badge,
+      ...(t.descriptor.kind === "terminal" ? [v.termIco] : []),
+      v.textEl,
+      ...(clock ? [v.clockEl] : []),
+      ...(v.approvedPr ? [v.ok] : []),
+      v.snooze,
+      v.close,
+    ]);
+    return tab;
   }
 
   // ------------------------------------------------------------------
@@ -1397,6 +1466,7 @@ export function mountShell(appEl: HTMLElement): void {
           return;
         }
         // First frame after a (re)attach: the socket is live again.
+        const reattached = entry.reconnecting;
         clearReconnect(entry);
         entry.dead = false;
         entry.descriptor = { ...entry.descriptor, ptyId: id };
@@ -1408,7 +1478,9 @@ export function mountShell(appEl: HTMLElement): void {
           entry.id = id;
         }
         saveTabs();
-        renderOverstory();
+        // A daemon coming back re-attaches every tab at once: batch those renders.
+        if (reattached) renderOverstorySoon();
+        else renderOverstory();
         if (entry.id === activeTabId) renderTermHeader();
       },
       onSessionUuid(uuid) {
@@ -1494,7 +1566,8 @@ export function mountShell(appEl: HTMLElement): void {
     entry.reconnecting = true;
     entry.dead = false;
     entry.state = "reconnecting";
-    renderOverstory();
+    // When the daemon restarts every tab lands here at once: one strip render for all.
+    renderOverstorySoon();
     if (entry.id === activeTabId) renderTermHeader();
 
     const delay = reconnectDelay(entry.reconnectAttempt);
@@ -1509,7 +1582,7 @@ export function mountShell(appEl: HTMLElement): void {
     entry.reconnectAttempt = 0;
     entry.dead = true;
     entry.state = "exited";
-    renderOverstory();
+    renderOverstorySoon();
     if (entry.id === activeTabId) renderTermHeader();
   }
 
@@ -1627,6 +1700,11 @@ export function mountShell(appEl: HTMLElement): void {
     {
       isActive: isActiveRow,
       onLaunch: launchRow,
+      // The tab launchRow would reuse (openTabWithQuery matches the same way).
+      hasTab: (row) => {
+        const id = row.ptyId ?? row.uuid;
+        return !!id && !!existingTab(tabs, id, { uuid: row.uuid, label: row.label });
+      },
       onFork: (newUuid, text) => {
         openTabWithQuery(`?session=${encodeURIComponent(newUuid)}`, {
           uuid: newUuid,

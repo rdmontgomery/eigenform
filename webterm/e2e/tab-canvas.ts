@@ -120,6 +120,12 @@ const suggestRequests: { tabs: { id: string; title: string; cwd?: string }[]; gu
 const order = () =>
   page.$$eval(".tab .tab-label", (labels) => labels.map((l) => l.textContent));
 
+/** Wait out the next roster poll: its GET /api/pty, then the render that follows. */
+async function nextPoll() {
+  await page.waitForResponse((r) => new URL(r.url()).pathname === "/api/pty", { timeout: 5000 });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
+}
+
 async function cardCenter(label: string) {
   const box = await page.locator(`.tab-canvas-card:has-text("${label}")`).boundingBox();
   assert.ok(box, label);
@@ -140,6 +146,13 @@ test("the canvas opens with one card per tab, in strip order", async () => {
   const labels = await page.$$eval(".tab-canvas-card .tab-canvas-label", (ls) => ls.map((l) => l.textContent));
   assert.deepEqual(labels, await order());
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/canvas-open.png` });
+});
+
+test("a roster poll updates the cards in place instead of replacing them", async () => {
+  const card = await page.$(`.tab-canvas-card:has-text("gamma")`);
+  // The strip re-renders on every roster poll (3s) and refreshes the canvas last.
+  await nextPoll();
+  assert.equal(await card!.evaluate((c) => c.isConnected), true, "the card was rebuilt by the poll");
 });
 
 test("dragging a card past its neighbours reorders the strip", async () => {
