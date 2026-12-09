@@ -278,10 +278,25 @@ test("the view is per session: a new one opens on Inspect, each comes back to it
   assert.equal(await on(), "Inspect", "a session that never had a view opens on Inspect");
   assert.equal(await visible(".peek-host"), false);
   assert.equal(await page.locator(".side-tab", { hasText: "PR" }).count(), 1, "and its PR tab names no one else's PR");
+  await page.locator(".side-tab", { hasText: "PR" }).click();
+  assert.match((await page.locator(".peek-empty").textContent()) ?? "", /Nothing read here for this session yet/);
+  assert.equal(await page.locator(".peek-title").count(), 0);
   await page.locator(".side-tab", { hasText: "Artifact" }).click();
   await page.locator(".tab", { hasText: "login fix" }).click();
   assert.equal(await on(), "LOGIN-7", "back to the ticket it was reading");
   assert.equal(await visible(".peek-host"), true);
   await page.locator(".tab", { hasText: "docs pass" }).click();
   assert.equal(await on(), "Artifact");
+});
+
+test("each tab's view survives a reload", async () => {
+  const on = () => page.locator(".side-tab--on").textContent();
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  await page.reload();
+  await page.waitForSelector(".side-panel .side-tab--on");
+  assert.equal(await on(), "LOGIN-7");
+  await page.locator(".tab", { hasText: "docs pass" }).click();
+  assert.equal(await on(), "Artifact");
+  await page.locator(".tab", { hasText: "login fix" }).click();
+  assert.equal(await on(), "LOGIN-7");
 });

@@ -27,8 +27,9 @@
  * SIDE PANEL: inspect, artifact and PR views share one slot, opened by a single
  * control in the top-right and switched from a strip along its top; the
  * session-bound views follow the ACTIVE tab. Open state and width are global and
- * persist across reloads; the VIEW (and the PR it reads) is per tab: each tab
- * comes back to the view it had last, a tab that never had one opens on Inspect
+ * persist across reloads; the VIEW (and the PR it reads) is per tab and saved
+ * with it: each tab comes back to the view it had last, a tab that never had one
+ * opens on Inspect, and its PR view is empty until it reads one
  * (side-panel.ts viewOnSwitch). When the active tab has no
  * session uuid yet, the inspect view shows a placeholder instead of a transcript.
  *
@@ -82,7 +83,7 @@ import { mountDock } from "./dock.ts";
 import { mountArtifactDock } from "./artifact-dock.ts";
 import { mountPeekPane } from "./peek-pane.ts";
 import { peekTarget, prUrlsFromFacets, type PeekTarget, type PrStatus } from "./peek.ts";
-import { mountSidePanel, showing, viewOnSwitch, type SideMemo, type SideView } from "./side-panel.ts";
+import { mountSidePanel, showing, viewOnSwitch, type SideView } from "./side-panel.ts";
 import type { PlanReview } from "./artifacts.ts";
 import { stagedPayload } from "./annotate.ts";
 import { cacheClock, dotClasses, dotTitle, inkVar } from "./status.ts";
@@ -146,8 +147,6 @@ interface TabEntry {
    * Never saved.
    */
   pending: boolean;
-  /** The side panel view (and PR) this tab had last; unset until it's been active. */
-  side?: SideMemo<PeekTarget>;
 }
 
 // ---------------------------------------------------------------------------
@@ -823,30 +822,36 @@ export function mountShell(appEl: HTMLElement): void {
     renderControls();
   }
 
-  /** Record what the active tab has in the side panel: its view, and the PR it reads. */
+  /** Record what the active tab has in the side panel (saved with the tab). */
   function rememberSide(t: TabEntry | null = activeTab()) {
     if (!t) return;
     const view = side.state().view;
-    t.side = { view, peek: view === "peek" ? peekPane.current() : (t.side?.peek ?? null) };
+    const prev = t.descriptor.side;
+    const peek = view === "peek" ? peekPane.current() : (prev?.peek ?? null);
+    if (prev?.view === view && JSON.stringify(prev.peek) === JSON.stringify(peek)) return;
+    t.descriptor = { ...t.descriptor, side: { view, peek } };
+    if (!t.pending) saveTabs();
   }
 
-  /** Off while boot restores tabs (it activates each in turn): the active one keeps
-   *  the saved view, and the swaps start from there. */
+  /** Put `t`'s own view (and PR) in the panel: Inspect and no PR if it never had one.
+   *  Open/closed stays as it was. The caller re-syncs (syncDock). */
+  function applySide(t: TabEntry) {
+    const memo = t.descriptor.side;
+    peekPane.show(memo?.peek ?? null);
+    side.set({ ...side.state(), view: viewOnSwitch(memo) });
+  }
+
+  /** Off while boot restores tabs (it activates each in turn); boot then applies
+   *  the active tab's own view, and the swaps start from there. */
   let sideSwaps = false;
 
-  /**
-   * Switching tabs: stash the outgoing tab's view and bring back the incoming one's —
-   * or Inspect, for a tab that never had one. Open/closed stays as it was.
-   */
+  /** Switching tabs: stash the outgoing tab's view, bring back the incoming one's. */
   function swapSideFor(id: string) {
     const out = activeTab();
     const incoming = tabs.find((t) => t.id === id);
     if (!sideSwaps || !incoming || out === incoming) return;
     rememberSide(out);
-    const memo = incoming.side;
-    if (memo?.peek) peekPane.show(memo.peek);
-    side.set({ ...side.state(), view: viewOnSwitch(memo) });
-    // syncDock (from activateTab) tells the views and re-renders the strip.
+    applySide(incoming);
   }
 
   /** Read a PR or Jira ticket in the side panel. */
@@ -945,7 +950,7 @@ export function mountShell(appEl: HTMLElement): void {
     const st = side.state();
     // The strip names the PR this tab reads; a tab that never read one just says "PR".
     const t = activeTab();
-    const peek = st.view === "peek" || !t ? peekPane.current() : (t.side?.peek ?? null);
+    const peek = st.view === "peek" || !t ? peekPane.current() : (t.descriptor.side?.peek ?? null);
     // The PR view needs no tab; the session-bound views show nothing without one.
     side.render({
       visible: st.open && (tabs.length > 0 || st.view === "peek"),
@@ -1973,7 +1978,12 @@ export function mountShell(appEl: HTMLElement): void {
       localStorage.removeItem(LS_KEY);
     }
     sideSwaps = true;
-    rememberSide();
+    {
+      // A tab saved before views were per tab takes the panel's saved view.
+      const t = activeTab();
+      if (t?.descriptor.side) applySide(t);
+      else rememberSide(t);
+    }
 
     renderOverstory();
     renderTermHeader();

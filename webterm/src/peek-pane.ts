@@ -33,8 +33,9 @@ export interface PeekPaneHandle {
   /** Shown or hidden by the side panel. Hidden stops the polling. */
   setOpen(open: boolean): void;
   isOpen(): boolean;
-  /** Show a PR or ticket (also remembers it in the recent list). */
-  show(target: PeekTarget): void;
+  /** Show a PR or ticket (also remembers it in the recent list); null shows nothing:
+   *  the empty state, with the recent list still in the picker. */
+  show(target: PeekTarget | null): void;
   current(): PeekTarget | null;
   /** The last status read for a PR, if this pane has read it. */
   lastStatus(url: string): PrStatus | null;
@@ -167,13 +168,20 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
       return;
     }
     picker.disabled = false;
+    if (!target) {
+      const o = el("option");
+      o.value = "";
+      o.textContent = "Recently peeked…";
+      o.disabled = true;
+      picker.append(o);
+    }
     for (const r of recent) {
       const o = el("option");
       o.value = targetId(r);
       o.textContent = r.label;
       picker.append(o);
     }
-    if (target) picker.value = targetId(target);
+    picker.value = target ? targetId(target) : "";
   }
 
   function renderStamp() {
@@ -203,7 +211,9 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
 
   async function load(force = false) {
     if (!target) {
-      empty("Click a pull request or Jira link (in the rail's Links, the terminal or a transcript) to read it here.");
+      empty(
+        "Nothing read here for this session yet. Click a pull request or Jira link (in the rail's Links, the terminal or a transcript), or pick a recent one above.",
+      );
       return;
     }
     const t = target;
@@ -470,10 +480,10 @@ export function mountPeekPane(deps: PeekPaneDeps): PeekPaneHandle {
     if (open && document.visibilityState === "visible") void load();
   });
 
-  function show(t: PeekTarget) {
-    const changed = !target || targetId(target) !== targetId(t);
+  function show(t: PeekTarget | null) {
+    const changed = (target ? targetId(target) : null) !== (t ? targetId(t) : null);
     target = t;
-    remember(t);
+    if (t) remember(t);
     renderPicker();
     if (changed) {
       fetchedAt = null;
