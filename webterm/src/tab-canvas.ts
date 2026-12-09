@@ -15,7 +15,7 @@
  * the group headings.
  */
 
-import { el } from "./dom.ts";
+import { el, setClass, setText, setTitle, syncChildren } from "./dom.ts";
 import { icon } from "./icons.ts";
 import {
   bounds,
@@ -82,6 +82,7 @@ interface CardView {
   card: HTMLElement;
   n: HTMLElement;
   dot: HTMLElement;
+  text: HTMLElement;
   label: HTMLElement;
   sub: HTMLElement;
 }
@@ -244,7 +245,6 @@ export function mountTabCanvas(deps: {
    * two different elements and open nothing.
    */
   function render() {
-    for (const h of world.querySelectorAll(".tab-canvas-head")) h.remove();
     const heading = heads.map((h) => {
       const head = el("div", "tab-canvas-head");
       head.textContent = h.text;
@@ -254,17 +254,13 @@ export function mountTabCanvas(deps: {
       head.style.width = `${CARD_W}px`;
       return head;
     });
-    world.prepend(...heading);
-
     const keys = new Set(cards.map((c) => c.key));
-    for (const [k, v] of cardViews) {
+    for (const k of cardViews.keys()) {
       if (keys.has(k)) continue;
-      v.card.remove();
       cardViews.delete(k);
       cardEls.delete(k);
     }
-    let prev: Element | null = heading[heading.length - 1] ?? null;
-    cards.forEach((c, i) => {
+    const shown = cards.map((c, i) => {
       const v = cardViews.get(c.key) ?? makeCard(c.key);
       const p = pos[c.key]!;
       v.card.classList.toggle("tab-canvas-card--active", c.active);
@@ -272,20 +268,18 @@ export function mountTabCanvas(deps: {
       v.card.style.setProperty("--tab-ink", c.ink);
       v.card.style.left = `${p.x}px`;
       v.card.style.top = `${p.y}px`;
-      v.card.title = [c.label, c.sub].filter(Boolean).join("\n");
-      v.n.textContent = String(i + 1);
-      v.n.title = `Tab ${i + 1} in the strip`;
-      v.dot.className = c.dot;
-      v.dot.title = c.dotTitle;
-      v.label.textContent = c.label;
-      v.sub.textContent = c.sub ?? "";
-      v.sub.hidden = !c.sub;
-      // Keep the DOM in strip order (it sets which card paints on top), moving a card
-      // only when it is out of place.
-      const want = prev ? prev.nextElementSibling : world.firstElementChild;
-      if (want !== v.card) prev ? prev.after(v.card) : world.prepend(v.card);
-      prev = v.card;
+      setTitle(v.card, [c.label, c.sub].filter(Boolean).join("\n"));
+      setText(v.n, String(i + 1));
+      setTitle(v.n, `Tab ${i + 1} in the strip`);
+      setClass(v.dot, c.dot);
+      setTitle(v.dot, c.dotTitle);
+      setText(v.label, c.label);
+      if (c.sub) setText(v.sub, c.sub);
+      syncChildren(v.text, c.sub ? [v.label, v.sub] : [v.label]);
+      return v.card;
     });
+    // Headings first, then the cards in strip order (it sets which paints on top).
+    syncChildren(world, [...heading, ...shown]);
   }
 
   function makeCard(key: string): CardView {
@@ -298,7 +292,6 @@ export function mountTabCanvas(deps: {
     const text = el("span", "tab-canvas-text");
     const label = el("span", "tab-canvas-label");
     const sub = el("span", "tab-canvas-sub");
-    text.append(label, sub);
     card.append(n, dot, text);
     const current = () => cards.find((c) => c.key === key);
     card.addEventListener("pointerdown", (e) => {
@@ -311,7 +304,7 @@ export function mountTabCanvas(deps: {
       close();
       deps.activate(c.id);
     });
-    const v = { card, n, dot, label, sub };
+    const v = { card, n, dot, text, label, sub };
     cardViews.set(key, v);
     cardEls.set(key, card);
     return v;
