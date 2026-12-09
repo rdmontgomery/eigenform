@@ -120,8 +120,19 @@ const suggestRequests: { tabs: { id: string; title: string; cwd?: string }[]; gu
 const order = () =>
   page.$$eval(".tab .tab-label", (labels) => labels.map((l) => l.textContent));
 
+/**
+ * A card's centre, found and measured in one `page.evaluate`. The canvas re-renders
+ * whenever the strip does, which the app's pollers trigger, and a locator's
+ * `boundingBox` can land on the card it found after it was replaced, and read null.
+ */
 async function cardCenter(label: string) {
-  const box = await page.locator(`.tab-canvas-card:has-text("${label}")`).boundingBox();
+  const box = await page.evaluate((label) => {
+    const card = [...document.querySelectorAll(".tab-canvas-card")].find(
+      (c) => c.querySelector(".tab-canvas-label")?.textContent === label,
+    );
+    const r = card?.getBoundingClientRect();
+    return r && r.width > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+  }, label);
   assert.ok(box, label);
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }

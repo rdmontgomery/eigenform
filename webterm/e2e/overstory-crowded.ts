@@ -98,9 +98,14 @@ after(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
+// Geometry is read with one `page.evaluate` that queries and measures in the same task.
+// `$$eval` resolves the selector and runs the callback in two round trips, and the
+// app's pollers rebuild the strip in between often enough to measure detached tabs
+// (every rect zero, no parent).
+
 test("every tab in a crowded overstory still shows part of its name", async () => {
-  const widths = await page.$$eval(".tab .tab-label", (labels) =>
-    labels.map((l) => (l as HTMLElement).getBoundingClientRect().width),
+  const widths = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>(".tab .tab-label")].map((l) => l.getBoundingClientRect().width),
   );
   assert.equal(widths.length, COUNT);
   const narrow = widths.filter((w) => w < MIN_LABEL_PX);
@@ -122,7 +127,8 @@ test("a live session's tab shows the name its peers message it by", async () => 
 
 test("the active tab is scrolled into view", async () => {
   await page.keyboard.press("Control+Shift+Tab");
-  const visible = await page.$eval(".tab--active", (t) => {
+  const visible = await page.evaluate(() => {
+    const t = document.querySelector(".tab--active")!;
     const strip = t.parentElement!.getBoundingClientRect();
     const r = t.getBoundingClientRect();
     return r.left >= strip.left - 1 && r.right <= strip.right + 1;
@@ -135,10 +141,13 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
   await page.click(".topbar-sort-btn");
   await page.click(".tab-order-rows");
   await page.waitForFunction(() => document.querySelector(".topbar")!.classList.contains("topbar--rows"));
-  const tops = await page.$$eval(".tab", (ts) => ts.map((t) => Math.round(t.getBoundingClientRect().top)));
+  const tops = await page.evaluate(() =>
+    [...document.querySelectorAll(".tab")].map((t) => Math.round(t.getBoundingClientRect().top)),
+  );
   const rows = new Set(tops).size;
   assert.ok(rows >= 2, `tabs sit on ${rows} rows`);
-  const offscreen = await page.$$eval(".tab", (ts) => {
+  const offscreen = await page.evaluate(() => {
+    const ts = [...document.querySelectorAll(".tab")];
     const strip = ts[0]!.parentElement!.getBoundingClientRect();
     return ts.filter((t) => {
       const r = t.getBoundingClientRect();
@@ -155,6 +164,8 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
   await page.click(".topbar-sort-btn");
   await page.click(".tab-order-rows");
   await page.waitForFunction(() => !document.querySelector(".topbar")!.classList.contains("topbar--rows"));
-  const one = await page.$$eval(".tab", (ts) => new Set(ts.map((t) => Math.round(t.getBoundingClientRect().top))).size);
+  const one = await page.evaluate(
+    () => new Set([...document.querySelectorAll(".tab")].map((t) => Math.round(t.getBoundingClientRect().top))).size,
+  );
   assert.equal(one, 1, "off again: one scrolling row");
 });

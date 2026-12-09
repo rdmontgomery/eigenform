@@ -146,8 +146,10 @@ function contrast(a: string, b: string): number {
 }
 
 test("the cache clock reads against its tab in a light theme, active or not", async () => {
-  const pairs = await page.$$eval(".tab", (tabs) =>
-    tabs.map((t) => {
+  // One evaluate, not `$$eval`: a poller can rebuild the strip between `$$eval`'s two
+  // round trips, and a detached tab has no computed style.
+  const pairs = await page.evaluate(() =>
+    [...document.querySelectorAll(".tab")].map((t) => {
       const clock = t.querySelector(".tab-cache") as HTMLElement;
       const toRgb = (c: string) => {
         const cv = document.createElement("canvas").getContext("2d")!;
