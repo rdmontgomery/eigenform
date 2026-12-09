@@ -772,6 +772,10 @@ fn daemon(
             "claude",
             home_dir().map(|h| h.join(".eigenform/skills/group-tabs.md")),
         )),
+        peek: Some(eigenform_daemon::peek::PeekConfig {
+            gh: "gh".into(),
+            config_file: home_dir().map(|h| h.join(".eigenform/peek.json")),
+        }),
     };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let url = format!("http://{addr}");

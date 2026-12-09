@@ -6,7 +6,9 @@
  *   rail.ts        session roster: search, age groups, selection + preview, rename
  *   rail-links.ts  the rail's Links section (URLs in the active tab's chat)
  *   rail-feeds.ts  the rail's Needs you section (local feeds)
- *   dock.ts        inspect dock: reach map + transcript + events, splitters
+ *   side-panel.ts  the one slot right of the terminal: inspect · artifact · PR
+ *   dock.ts        inspect view: graph + reach map + transcript + events, splitters
+ *   peek-pane.ts   PR / Jira ticket view (peek.ts: pure core; pr-watch.ts: approvals)
  *   appearance.ts  color scheme + terminal font, their popovers, ⌘ zoom keys
  *   status.ts      status-dot / ink presentation shared by rail + overstory
  *   snooze-ui.ts   tab snooze menu + snoozed-tabs shelf (snooze.ts: pure helpers)
@@ -22,10 +24,11 @@
  * Pure helpers (relativeRecency, ageGroup, inkFor, reconcileTabs, …) live in
  * shell-helpers.ts — no xterm dependency, directly testable with node --test.
  *
- * DRAWER (global, not per-tab): the transcript drawer is toggled by a single
- * persistent control in the top-right and follows the ACTIVE tab. Open state
- * persists across reloads (dock.ts). When the active tab has no session
- * uuid yet, the open drawer shows a placeholder instead of a transcript.
+ * SIDE PANEL (global, not per-tab): inspect, artifact and PR views share one
+ * slot, opened by a single control in the top-right and switched from a strip
+ * along its top; the session-bound views follow the ACTIVE tab. Open state and
+ * view persist across reloads (side-panel.ts). When the active tab has no
+ * session uuid yet, the inspect view shows a placeholder instead of a transcript.
  *
  * THEME: a color scheme (src/themes/schemes.ts) picked from the top bar drives
  * the WHOLE surface — deriveChrome() generates every chrome token from it and
@@ -75,6 +78,9 @@ import { focusTarget, isSessionUuid, sessionFromSearch, trackWindowPresence } fr
 import type { FocusTarget } from "./focus.ts";
 import { mountDock } from "./dock.ts";
 import { mountArtifactDock } from "./artifact-dock.ts";
+import { mountPeekPane } from "./peek-pane.ts";
+import { peekTarget, prUrlsFromFacets, type PeekTarget, type PrStatus } from "./peek.ts";
+import { mountSidePanel, showing, type SideView } from "./side-panel.ts";
 import type { PlanReview } from "./artifacts.ts";
 import { stagedPayload } from "./annotate.ts";
 import { cacheClock, dotClasses, dotTitle, inkVar } from "./status.ts";
@@ -86,7 +92,8 @@ import { mountTabSearch } from "./tab-search.ts";
 import { fetchPins, setPinned } from "./pins.ts";
 import { sessionLinkRef } from "./focus.ts";
 import { buildRefIndex, type SessionRefIndex } from "./session-refs.ts";
-import { registerSessionLinks } from "./term-session-links.ts";
+import { registerPeekLinks, registerSessionLinks } from "./term-session-links.ts";
+import { createPrWatch, WATCH_POLL_MS } from "./pr-watch.ts";
 import { FACET_HELP } from "./facets.ts";
 import { dueSnoozes, snoozableTab, type Snooze } from "./snooze.ts";
 import { openSnoozeMenu, openSnoozeShelf } from "./snooze-ui.ts";
@@ -384,7 +391,45 @@ export function mountShell(appEl: HTMLElement): void {
     stage: stageIntoActive,
     onResize: () => fitActive(),
   });
-  termHost.append(termStack, artifactDock.resizer, artifactDock.el, dock.resizer, dock.el);
+  // The approval watcher (pr-watch.ts): PRs the open sessions worked on, polled when
+  // opted in; one turning approved badges its tab and the PR button.
+  const prWatch = createPrWatch({
+    onChange: () => {
+      renderControls();
+      renderOverstory();
+      renderSideStrip();
+    },
+    onApproved: (url, status) => {
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+      const n = new Notification("PR approved", { body: status.title ?? url, tag: `pr-approved:${url}` });
+      n.onclick = () => {
+        window.focus();
+        const t = peekTarget(url);
+        if (t) openPeek(t);
+        n.close();
+      };
+    },
+  });
+  // The PR / ticket view: a GitHub PR or Jira ticket read natively (peek-pane.ts).
+  const peekPane = mountPeekPane({
+    watch: { enabled: () => prWatch.enabled(), setEnabled: (on) => {
+      prWatch.setEnabled(on);
+      if (on) void pollPrWatch();
+    } },
+    openExternal: (url) => openExternal(url),
+    onResize: () => fitActive(),
+    onStatus: (url, status) => notePrStatus(url, status),
+  });
+  // Inspect, artifact and PR share one slot right of the terminal, one showing at a
+  // time (side-panel.ts). Each keeps its own resizer and width.
+  const side = mountSidePanel(
+    { inspect: dock.el, artifact: artifactDock.el, peek: peekPane.el },
+    {
+      onPick: (view) => showSide(view),
+      onClose: () => closeSide(),
+    },
+  );
+  termHost.append(termStack, artifactDock.resizer, dock.resizer, peekPane.resizer, side.el);
   termArea.append(termHeader, termHost, tabCanvas.el);
 
   main.append(topbar, termArea);
@@ -752,9 +797,57 @@ export function mountShell(appEl: HTMLElement): void {
   }
 
   function setArtifactOpen(open: boolean) {
-    artifactDock.setOpen(open);
+    if (open) showSide("artifact");
+    else if (showing(side.state(), "artifact")) closeSide();
+  }
+
+  // ------------------------------------------------------------------
+  // Side panel (side-panel.ts): inspect · artifact · PR, one at a time.
+  // ------------------------------------------------------------------
+
+  function showSide(view: SideView) {
+    side.set({ open: true, view });
     syncDock();
     fitActive();
+    renderControls();
+  }
+
+  function closeSide() {
+    side.set({ ...side.state(), open: false });
+    syncDock();
+    fitActive();
+    renderControls();
+  }
+
+  /** Read a PR or Jira ticket in the side panel. */
+  function openPeek(target: PeekTarget) {
+    if (target.kind === "pr") prWatch.ack(target.url);
+    peekPane.show(target);
+    showSide("peek");
+  }
+
+  /** The PRs the open sessions worked on, per tab id. */
+  function tabPrUrls(t: TabEntry): string[] {
+    const item = t.dead ? undefined : forestItemFor(t);
+    return prUrlsFromFacets(item?.facets?.work ?? []);
+  }
+
+  /** One watcher round over every open tab's PRs. */
+  async function pollPrWatch() {
+    await prWatch.poll(tabs.flatMap(tabPrUrls));
+  }
+
+  /** Open a URL outside the app: the browser, for now. */
+  function openExternal(url: string) {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  /** A PR's status was read (by the panel or the approval watcher). */
+  function notePrStatus(url: string, status: PrStatus) {
+    prWatch.note(url, status);
+    // News you're reading as it lands isn't news to badge.
+    const shown = peekPane.current();
+    if (showing(side.state(), "peek") && shown?.kind === "pr" && shown.url === url) prWatch.ack(url);
   }
 
   /**
@@ -785,21 +878,47 @@ export function mountShell(appEl: HTMLElement): void {
     }
   }
 
-  function setDrawerOpen(open: boolean) {
-    dock.setOpen(open);
-    syncDock();
-    // The dock's width changed → the terminal column resized; re-fit once.
-    fitActive();
-  }
+  /** What syncDock last told the artifact pane: open, or not. */
+  let artifactToldOpen = side.state().open && side.state().view === "artifact";
 
-  /** Reconcile the dock and the rail's Links section against the active tab. */
+  /** Reconcile the side panel's views and the rail's Links section against the active tab. */
   function syncDock() {
     // The rail's Links section tracks the active tab's uuid the same way the
     // dock does, but it's a permanent sidebar fixture — not gated by the toggle.
     syncLinks();
-    // The artifact pane follows the same tab changes (its own open state).
-    artifactDock.sync(activeTab()?.descriptor ?? null, tabs.length > 0);
-    dock.sync(activeTab()?.descriptor ?? null, tabs.length > 0);
+    const active = activeTab()?.descriptor ?? null;
+    const hasTabs = tabs.length > 0;
+    // A plan review or outbox for the active session opens the artifact view by
+    // itself (artifact-dock.ts autoOpen, from setReviews / setOutboxes or inside
+    // sync): when it's open though we last told it closed, adopt that as the view.
+    const adopt = () => {
+      if (artifactDock.isOpen() && !artifactToldOpen) side.set({ open: true, view: "artifact" });
+    };
+    const tellArtifact = (open: boolean) => {
+      artifactToldOpen = open;
+      artifactDock.setOpen(open);
+    };
+    adopt();
+    tellArtifact(showing(side.state(), "artifact"));
+    artifactDock.sync(active, hasTabs);
+    adopt();
+    const st = side.state();
+    tellArtifact(showing(st, "artifact"));
+    dock.setOpen(showing(st, "inspect"));
+    dock.sync(active, hasTabs);
+    peekPane.setOpen(showing(st, "peek"));
+    renderSideStrip();
+    renderControls();
+  }
+
+  function renderSideStrip() {
+    const st = side.state();
+    // The PR view needs no tab; the session-bound views show nothing without one.
+    side.render({
+      visible: st.open && (tabs.length > 0 || st.view === "peek"),
+      peekLabel: peekPane.current()?.label ?? null,
+      badges: { peek: prWatch.badge() },
+    });
   }
 
   // Rail "Links" — URLs mentioned in the active tab's chat (see rail-links.ts).
@@ -843,25 +962,20 @@ export function mountShell(appEl: HTMLElement): void {
 
     const sep = el("div", "topbar-sep");
 
-    // Single "inspect" toggle — opens the docked panel (reach map + transcript).
-    const drawerBtn = el("button", `icon-btn${dock.isOpen() ? " icon-btn--active" : ""}`);
-    drawerBtn.title = dock.isOpen() ? "Hide inspect panel" : "Show inspect panel";
-    drawerBtn.append(icon("panel", 16));
-    drawerBtn.addEventListener("click", () => setDrawerOpen(!dock.isOpen()));
+    // One toggle for the side panel (side-panel.ts): it reopens the last view; the
+    // strip along the panel's top switches between inspect, artifact and PR.
+    const st = side.state();
+    const sideBtn = el("button", `icon-btn side-btn${st.open ? " icon-btn--active" : ""}`);
+    const viewName = { inspect: "inspect", artifact: "artifact", peek: "PR" }[st.view];
+    sideBtn.title = st.open ? "Hide the side panel" : `Show the side panel (${viewName})`;
+    sideBtn.append(icon("panel", 16));
+    if (prWatch.badge()) {
+      sideBtn.classList.add("side-btn--badged");
+      sideBtn.title += ` · ${prWatch.badgeTitle()}`;
+    }
+    sideBtn.addEventListener("click", () => (st.open ? closeSide() : showSide(st.view)));
 
-    // Artifact pane toggle — what the session made, rendered beside the terminal.
-    const artifactOpen = artifactDock.isOpen();
-    const artifactBtn = el("button", `icon-btn${artifactOpen ? " icon-btn--active" : ""}`);
-    artifactBtn.title = artifactOpen
-      ? "Hide artifact pane"
-      : "Show artifact pane (HTML · SVG · markdown the session wrote)";
-    artifactBtn.append(icon("window", 16));
-    artifactBtn.addEventListener("click", () => {
-      setArtifactOpen(!artifactDock.isOpen());
-      renderControls();
-    });
-
-    controls.append(themeBtn, fontBtn, configBtn, claimsBtn, sep, artifactBtn, drawerBtn);
+    controls.append(themeBtn, fontBtn, configBtn, claimsBtn, sep, sideBtn);
 
     // Snoozed-tabs shelf — only present while something is snoozed.
     if (snoozes.length > 0) {
@@ -1019,6 +1133,19 @@ export function mountShell(appEl: HTMLElement): void {
         clockEl.title = clock.title;
         tab.append(clockEl);
       }
+      // A PR this session worked on just got approved (pr-watch.ts): a ✓ that opens it.
+      const approvedPr = tabPrUrls(t).find((u) => prWatch.isFresh(u));
+      if (approvedPr) {
+        const ok = el("button", "tab-approved");
+        ok.textContent = "✓";
+        ok.title = "Its PR was approved — open it";
+        ok.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const target = peekTarget(approvedPr);
+          if (target) openPeek(target);
+        });
+        tab.append(ok);
+      }
       tab.append(snooze, close);
       tab.addEventListener("click", () => activateTab(t.id));
       overstory.append(tab);
@@ -1127,6 +1254,10 @@ export function mountShell(appEl: HTMLElement): void {
     const handle = newTerminal(appearance.font(), appearance.scheme().theme);
     handle.term.open(fitEl);
     registerSessionLinks(handle.term, sessionRefIndex, (uuid) => void focusSession({ session: uuid }));
+    registerPeekLinks(handle.term, peekTarget, (url) => {
+      const t = peekTarget(url);
+      if (t) openPeek(t);
+    });
 
     return {
       id,
@@ -1864,6 +1995,14 @@ export function mountShell(appEl: HTMLElement): void {
       }
       const a = (e.target as Element | null)?.closest?.("a[href]");
       if (!(a instanceof HTMLAnchorElement)) return;
+      // A PR or Jira link reads in the side panel; a modified click still opens it
+      // in the browser (the guard above).
+      const peek = peekTarget(a.href);
+      if (peek) {
+        e.preventDefault();
+        openPeek(peek);
+        return;
+      }
       const ref = sessionLinkRef(a.href, location.origin);
       if (ref === null) return;
       e.preventDefault();
@@ -1889,6 +2028,11 @@ export function mountShell(appEl: HTMLElement): void {
     const ref = params.targetURL ? sessionLinkRef(params.targetURL, location.origin) : null;
     if (ref !== null) void openSessionRef(ref);
   });
+
+  // The approval watcher: a round now and every few minutes (a no-op until opted in).
+  // Like snoozes, it keeps going while hidden: that's when an approval is news.
+  setTimeout(() => void pollPrWatch(), 5_000);
+  setInterval(() => void pollPrWatch(), WATCH_POLL_MS);
 
   // Snoozes keep polling while the page is hidden: a wake is exactly when the
   // ⏰ title matters (browsers throttle hidden timers, but still fire them).

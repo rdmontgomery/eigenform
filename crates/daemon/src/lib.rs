@@ -24,6 +24,7 @@
 //! - [`events`] — the observability bus and `/api/events` (+ `/stream`)
 //! - [`focus`] — `POST /api/focus`, deep-linking a session to the front of the app
 //! - [`feeds`] — `/api/feeds` and `/api/feeds/act`, the rail's "Needs you" section
+//! - [`peek`] — `/api/peek/pr` and `/api/peek/ticket`, a PR or Jira ticket for the side panel
 //! - [`host`] — the [`host::SessionHost`] pty registry; `paths` — tilde/normalize helpers
 //! - [`handoff`] — rolling updates: handing the live ptys to a new daemon
 
@@ -56,6 +57,7 @@ mod launcher;
 pub mod navigate;
 pub mod outbox;
 mod paths;
+pub mod peek;
 pub mod pins;
 pub mod plan_gate;
 mod pty;
@@ -150,6 +152,9 @@ pub struct Config {
     /// How to run the headless Claude that suggests tab groupings (`suggest`). None =
     /// `POST /api/tabs/suggest` answers 503.
     pub suggest: Option<suggest::SuggestConfig>,
+    /// How the side panel reads PRs (`gh`) and Jira tickets (`peek.json`'s command).
+    /// None = `/api/peek/*` answers 503.
+    pub peek: Option<peek::PeekConfig>,
 }
 
 /// Shared router state: pure [`Config`] plus the runtime [`host::SessionHost`]. `Config`
@@ -183,6 +188,8 @@ pub struct AppState {
     pub feeds: Arc<feeds::FeedHub>,
     /// Outboxes sessions submitted for approval, and the decisions waiting to reach them.
     pub outbox: Arc<outbox::OutboxGate>,
+    /// Recent PR / ticket answers, so the panel and the watcher share `gh` calls.
+    pub peek: Arc<peek::PeekCache>,
 }
 
 /// Build the eigenform HTTP/WS router. `GET /pty` upgrades to a websocket bridged to a
@@ -283,6 +290,8 @@ fn build(config: Config) -> (Router, AppState) {
         .route("/api/tabs/suggest", post(suggest::suggest_route))
         .route("/api/feeds", get(feeds::feeds_route))
         .route("/api/feeds/act", post(feeds::feeds_act_route))
+        .route("/api/peek/pr", get(peek::pr_route))
+        .route("/api/peek/ticket", get(peek::ticket_route))
         .route("/api/watch/{uuid}", get(watch::watch_route));
 
     // eigenform (the terminal app) is the front door at `/`.
@@ -324,6 +333,7 @@ fn build(config: Config) -> (Router, AppState) {
         focus: Arc::new(focus::FocusHub::default()),
         feeds: Arc::new(feeds::FeedHub::default()),
         outbox: Arc::new(outbox::OutboxGate::default()),
+        peek: Arc::new(peek::PeekCache::default()),
     };
     (router.with_state(state.clone()), state)
 }

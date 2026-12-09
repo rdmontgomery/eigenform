@@ -49,3 +49,51 @@ export function registerSessionLinks(
     },
   });
 }
+
+const URL_IN_LINE = /https?:\/\/[^\s<>"'`]+/g;
+
+/**
+ * Pull request and Jira links in a terminal's output open in the side panel (see
+ * peek.ts): a plain click reads it there, a click with a modifier opens the browser.
+ * Covers URLs printed as text (one buffer line at a time, like the session links
+ * above) and OSC 8 hyperlinks, whose other targets open in the browser as before.
+ */
+export function registerPeekLinks(
+  term: Terminal,
+  target: (url: string) => unknown | null,
+  open: (url: string) => void,
+): IDisposable {
+  const modified = (e: MouseEvent) => e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
+  term.options.linkHandler = {
+    activate: (e, uri) => {
+      if (e.button !== 0) return;
+      if (!modified(e) && target(uri)) open(uri);
+      else window.open(uri, "_blank", "noopener,noreferrer");
+    },
+  };
+  return term.registerLinkProvider({
+    provideLinks(y, callback) {
+      const line = lineText(term, y);
+      if (!line) return callback(undefined);
+      const links: ILink[] = [];
+      for (const m of line.text.matchAll(URL_IN_LINE)) {
+        // Trailing punctuation belongs to the sentence, not the URL.
+        const url = m[0].replace(/[.,;:!?)\]}]+$/, "");
+        if (!target(url)) continue;
+        const start = m.index;
+        const end = start + url.length - 1;
+        links.push({
+          range: { start: { x: line.cols[start]!, y }, end: { x: line.cols[end]!, y } },
+          text: url,
+          decorations: { underline: true, pointerCursor: true },
+          activate: (e) => {
+            if (e.button !== 0) return;
+            if (modified(e)) window.open(url, "_blank", "noopener,noreferrer");
+            else open(url);
+          },
+        });
+      }
+      callback(links.length ? links : undefined);
+    },
+  });
+}

@@ -1,0 +1,228 @@
+// The side panel: inspect, artifact and the PR / ticket view share one slot, switched
+// from a strip along its top. A PR or Jira link clicked in the app reads there instead
+// of opening a browser tab; a re-read that finds the review decision changed says so.
+//
+// Run: `pnpm test:browser`. Set CHROMIUM_PATH to use a preinstalled binary, and
+// SCREENSHOT=<path.png> to save the PR view.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium, type Browser, type Page } from "playwright-core";
+
+const ORIGIN = "http://eigenform.test";
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+const UUID = "0000aaaa-0000-4000-8000-000000000002";
+const PR = "https://github.com/acme/app/pull/56";
+const FOREST = [
+  {
+    uuid: UUID,
+    title: "login fix",
+    peer: null,
+    cwd: "/srv/app",
+    recency: new Date().toISOString(),
+    live: false,
+    state: "idle",
+    spark: [],
+  },
+];
+const EXCHANGES = [
+  {
+    n: 1,
+    tok: 0,
+    user: "",
+    assistant: `opened ${PR}/files and filed https://acme.atlassian.net/browse/LOGIN-7`,
+  },
+];
+
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+const checks = {
+  total: 3,
+  pass: 2,
+  fail: 0,
+  pending: 1,
+  skip: 0,
+  items: [
+    { name: "CI / e2e", outcome: "pending", url: "https://github.com/acme/app/actions/runs/1" },
+    { name: "CI / test", outcome: "pass", url: null },
+    { name: "CI / lint", outcome: "pass", url: null },
+  ],
+};
+let decision = "REVIEW_REQUIRED";
+function prView() {
+  const approved = decision === "APPROVED";
+  return {
+    url: PR,
+    number: 56,
+    title: "Fix the login redirect loop",
+    state: "OPEN",
+    draft: false,
+    reviewDecision: decision,
+    latestReviews: approved ? [{ author: "dana", state: "APPROVED", at: ago(1) }] : [],
+    checks,
+    updatedAt: ago(1),
+    repo: "acme/app",
+    author: "rick",
+    headRef: "fix/login-loop",
+    baseRef: "main",
+    createdAt: ago(300),
+    mergedAt: null,
+    closedAt: null,
+    mergeable: "MERGEABLE",
+    mergeState: "BLOCKED",
+    additions: 42,
+    deletions: 7,
+    changedFiles: 3,
+    bodyHtml:
+      "<h2>What</h2><p>The callback set the cookie <em>after</em> the redirect, so <code>/login</code> bounced forever.</p><ul><li>set it first</li><li>add a regression test</li></ul>",
+    labels: ["bug"],
+    assignees: [],
+    reviewRequests: approved ? [] : ["dana"],
+    timeline: [
+      { kind: "comment", author: "rick", at: ago(60), bodyHtml: "<p>@dana this is the one from standup.</p>" },
+      ...(approved ? [{ kind: "review", state: "APPROVED", author: "dana", at: ago(1), bodyHtml: "<p>lgtm, nice catch</p>" }] : []),
+    ],
+    files: [
+      { path: "src/auth/callback.ts", additions: 12, deletions: 5 },
+      { path: "src/auth/callback.test.ts", additions: 28, deletions: 0 },
+      { path: "CHANGELOG.md", additions: 2, deletions: 2 },
+    ],
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+let dir: string;
+let browser: Browser;
+let page: Page;
+const popups: string[] = [];
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "side-panel-"));
+  await build({
+    entryPoints: [join(ROOT, "src/main.ts")],
+    bundle: true,
+    format: "esm",
+    outdir: dir,
+    logLevel: "silent",
+  });
+  const files: Record<string, { body: Buffer; type: string }> = {
+    "/": { body: readFileSync(join(ROOT, "index.html")), type: "text/html" },
+    "/dist/main.js": { body: readFileSync(join(dir, "main.js")), type: "text/javascript" },
+    "/dist/main.css": { body: readFileSync(join(dir, "main.css")), type: "text/css" },
+  };
+  const json: Record<string, unknown> = {
+    "/api/pty": [],
+    "/api/forest": FOREST,
+    "/api/plan-reviews": [],
+    "/api/pins": [],
+    [`/api/session/${UUID}/json`]: { exchanges: EXCHANGES },
+  };
+
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 860 } });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== ORIGIN) {
+      if (/github\.com|atlassian\.net/.test(url.hostname)) popups.push(url.href);
+      return route.abort();
+    }
+    if (url.pathname === "/api/peek/pr") {
+      assert.equal(url.searchParams.get("url"), PR);
+      return route.fulfill({ json: prView() });
+    }
+    if (url.pathname === "/api/peek/ticket") {
+      return route.fulfill({
+        status: 404,
+        json: { error: "no Jira command configured", unconfigured: true, key: url.searchParams.get("key") },
+      });
+    }
+    const file = files[url.pathname];
+    if (file) return route.fulfill({ body: file.body, contentType: file.type });
+    if (url.pathname in json) return route.fulfill({ json: json[url.pathname] });
+    return route.fulfill({ status: 404, body: "" });
+  });
+  await context.routeWebSocket(/\/pty/, () => {});
+  await context.addInitScript((uuid) => {
+    if (window.top !== window) return; // the artifact pane's sandboxed frames
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("eigenform:term:tabs:v1", JSON.stringify([{ uuid, label: "login fix", cwd: "/srv/app" }]));
+    // The old layout had both panes open: the artifact pane wins the slot.
+    localStorage.setItem("eigenform:term:drawer:v1", "1");
+    localStorage.setItem("eigenform:term:artifact:v1", "1");
+  }, UUID);
+
+  page = await context.newPage();
+  page.on("pageerror", (e) => console.error("page error:", e));
+  page.on("popup", (p) => popups.push(p.url()));
+  await page.goto(`${ORIGIN}/`);
+  await page.waitForSelector(".rail-link-row");
+});
+
+after(async () => {
+  await browser?.close();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const visible = (sel: string) => page.locator(sel).isVisible();
+
+test("one slot: the old two open panes become the artifact view", async () => {
+  assert.equal(await visible(".side-panel"), true);
+  assert.equal(await visible(".artifact-host"), true);
+  assert.equal(await visible(".drawer-dock"), false);
+  assert.equal(await page.locator(".side-tab--on").textContent(), "Artifact");
+});
+
+test("a PR link in the rail reads in the side panel, not a new tab", async () => {
+  await page.locator(".rail-link-row", { hasText: "app#56" }).click();
+  await page.waitForSelector(".peek-title");
+  assert.equal(await page.locator(".peek-title").textContent(), "Fix the login redirect loop");
+  assert.deepEqual(await page.locator(".peek-top .peek-chips .peek-chip").allTextContents(), [
+    "Open",
+    "Review required",
+    "1 running",
+  ]);
+  assert.equal(await visible(".artifact-host"), false);
+  assert.equal(await page.locator(".side-tab--on").textContent(), "app#56");
+  assert.deepEqual(popups, []);
+});
+
+test("a re-read that finds it approved says what changed", async () => {
+  decision = "APPROVED";
+  await page.locator(".peek-head .peek-btn").first().click();
+  await page.waitForSelector(".peek-flash");
+  assert.equal(await page.locator(".peek-flash").textContent(), "Review required → Approved");
+  assert.match((await page.locator(".peek-reviewers").textContent()) ?? "", /dana approved/);
+  assert.equal(await page.locator(".side-tab-badge").count(), 0, "read as it lands: no badge");
+  if (process.env.SCREENSHOT) {
+    await page.waitForTimeout(3500); // let the flash settle
+    await page.screenshot({ path: process.env.SCREENSHOT });
+  }
+});
+
+test("the strip switches views; its close button empties the slot", async () => {
+  await page.locator(".side-tab", { hasText: "Inspect" }).click();
+  assert.equal(await visible(".drawer-dock"), true);
+  assert.equal(await visible(".peek-host"), false);
+  await page.locator(".side-close").click();
+  assert.equal(await visible(".side-panel"), false);
+  // The top bar's one side-panel button brings it back on the last view, and the
+  // strip goes back to the PR.
+  await page.locator(".topbar-controls .side-btn").click();
+  assert.equal(await visible(".drawer-dock"), true);
+  await page.locator(".side-tab", { hasText: "app#56" }).click();
+  assert.equal(await visible(".peek-host"), true);
+  assert.equal(await page.locator(".peek-title").textContent(), "Fix the login redirect loop");
+});
+
+test("a Jira link with no CLI configured says how to set one up", async () => {
+  await page.locator(".rail-link-row", { hasText: "LOGIN-7" }).click();
+  await page.waitForSelector(".peek-example-label");
+  assert.match((await page.locator(".peek-empty p").textContent()) ?? "", /LOGIN-7.*peek\.json/);
+  assert.match((await page.locator(".peek-text").first().textContent()) ?? "", /"browse": "https:\/\/acme\.atlassian\.net\/browse\/\{key\}"/);
+  assert.deepEqual(popups, []);
+});
