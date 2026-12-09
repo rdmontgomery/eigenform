@@ -48,7 +48,7 @@ Nothing leaves your machine unless you ask. The daemon reads `~/.claude` (and `~
 
 ## Install & run
 
-eigenform is a single local daemon that serves a browser app and hosts your Claude Code pty sessions. Every merge to `main` that passes CI is released as a prebuilt binary (macOS arm/intel, Linux x86_64) to a Homebrew tap, which also installs the `ef` shortcut:
+eigenform is a single local daemon that serves a browser app and hosts your Claude Code pty sessions. Every merge to `main` that passes CI is released as a prebuilt binary for Apple silicon Macs to a Homebrew tap, which also installs the `ef` shortcut:
 
 ```sh
 brew install rdmontgomery/eigenform/eigenform
