@@ -4,7 +4,7 @@
 // HTML. Outboxes sessions submitted (the outbox gate) list first, as "approve" rows
 // that open the session.
 
-import { el } from "./dom.ts";
+import { el, syncChildren } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { downFeeds, feedRows, formatAge, safeLink } from "./feeds.ts";
 import type { FeedRow, FeedsResponse } from "./feeds.ts";
@@ -72,43 +72,73 @@ export function mountRailFeeds(
     await load();
   }
 
+  // Built once and kept: render() runs on every poll, on window focus and after an
+  // action, and a list built anew starts scrolled to the top.
+  const header = el("button", "rail-links-header");
+  const caret = el("span", "rail-group-caret");
+  caret.append(icon("chevron", 11));
+  const label = el("span", "rail-group-label");
+  label.textContent = "NEEDS YOU";
+  const rule = el("span", "rail-group-rule");
+  const count = el("span", "rail-group-count");
+  header.append(caret, label, rule, count);
+  header.addEventListener("click", () => {
+    folded = !folded;
+    localStorage.setItem(LS_FEEDS_FOLD, folded ? "1" : "0");
+    render();
+  });
+  const list = el("div", "rail-feeds-list");
+  /** A row's element and what it was built from: rebuilt only when that changes. */
+  const rowEls = new Map<string, { sig: string; el: HTMLElement }>();
+
+  function keyed(key: string, sig: string, build: () => HTMLElement, used: Set<string>): HTMLElement {
+    used.add(key);
+    const had = rowEls.get(key);
+    if (had && had.sig === sig) return had.el;
+    const made = build();
+    rowEls.set(key, { sig, el: made });
+    return made;
+  }
+
   function render() {
-    container.replaceChildren();
     const rows = feedRows(data.feeds);
     const down = downFeeds(data.feeds);
     const configured = data.feeds.length > 0 || !!data.error || outboxes.length > 0;
     container.classList.toggle("rail-feeds--empty", !configured);
-    if (!configured) return;
+    if (!configured) {
+      syncChildren(container, []);
+      return;
+    }
 
-    const header = el("button", `rail-links-header${folded ? " rail-links-header--folded" : ""}`);
+    header.classList.toggle("rail-links-header--folded", folded);
     header.title = folded ? "Show what needs you" : "Hide what needs you";
-    const caret = el("span", "rail-group-caret");
-    caret.append(icon("chevron", 11));
-    const label = el("span", "rail-group-label");
-    label.textContent = "NEEDS YOU";
-    const rule = el("span", "rail-group-rule");
-    const count = el("span", "rail-group-count");
     count.textContent = String(rows.length + outboxes.length);
-    header.append(caret, label, rule, count);
-    header.addEventListener("click", () => {
-      folded = !folded;
-      localStorage.setItem(LS_FEEDS_FOLD, folded ? "1" : "0");
-      render();
-    });
-    container.append(header);
-    if (folded) return;
+    if (folded) {
+      syncChildren(container, [header]);
+      return;
+    }
 
-    const list = el("div", "rail-feeds-list");
     const now = Date.now();
-    for (const o of outboxes) list.append(renderOutbox(o, now));
-    for (const row of rows) list.append(renderRow(row, now));
-    if (data.error) list.append(dimLine(data.error));
+    const used = new Set<string>();
+    const want: HTMLElement[] = [];
+    for (const o of outboxes) {
+      const sig = JSON.stringify([o.title, o.items.length, o.dir, formatAge(o.createdAt, now)]);
+      want.push(keyed(`outbox\0${o.id}`, sig, () => renderOutbox(o, now), used));
+    }
+    for (const row of rows) {
+      const key = `${row.feed}\0${row.item.id}`;
+      const sig = JSON.stringify([row.item, formatAge(row.item.at, now), busy, rowErrors.get(key) ?? null]);
+      want.push(keyed(`row\0${key}`, sig, () => renderRow(row, now), used));
+    }
+    for (const k of rowEls.keys()) if (!used.has(k)) rowEls.delete(k);
+    if (data.error) want.push(dimLine(data.error));
     for (const f of down) {
       const line = dimLine(`${f.name} unreachable`);
       if (f.error) line.title = f.error;
-      list.append(line);
+      want.push(line);
     }
-    container.append(list);
+    syncChildren(list, want);
+    syncChildren(container, [header, list]);
   }
 
   function dimLine(text: string): HTMLElement {
