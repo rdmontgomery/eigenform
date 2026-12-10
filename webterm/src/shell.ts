@@ -102,6 +102,7 @@ import { dueSnoozes, snoozableTab, type Snooze } from "./snooze.ts";
 import { openSnoozeMenu, openSnoozeShelf } from "./snooze-ui.ts";
 import { openTabOrderMenu, type TabOrder } from "./tab-order-ui.ts";
 import { freshIds, pendingOutboxes, type Outbox } from "./outbox.ts";
+import { createNotes, LS_NOTES } from "./notes.ts";
 
 // Re-export so callers can reach pure helpers via either module.
 export { relativeRecency, reconcileTabs };
@@ -154,6 +155,8 @@ interface TabView {
   tab: HTMLDivElement;
   badge: HTMLSpanElement;
   termIco: HTMLSpanElement;
+  /** The note-to-self glyph, shown on a parked session's tab. */
+  noteIco: HTMLSpanElement;
   textEl: HTMLSpanElement;
   labelEl: HTMLSpanElement;
   subEl: HTMLSpanElement;
@@ -665,6 +668,26 @@ export function mountShell(appEl: HTMLElement): void {
   // ------------------------------------------------------------------
   const tabs: TabEntry[] = [];
   let activeTabId: string | null = null;
+
+  // Notes to self (notes.ts): a session with one is parked. Its tab sits back, its
+  // forest row shows the note, and coming back to it raises the note over the
+  // terminal until you clear it (Done) or wave it off for this visit (Keep).
+  const notes = createNotes({
+    onChange: () => {
+      renderOverstory();
+      railView.render();
+      railView.refreshPreview();
+      renderTermHeader();
+    },
+  });
+  window.addEventListener("storage", (e) => {
+    if (e.key === LS_NOTES) notes.reload();
+  });
+  const noteOfTab = (t: TabEntry | null) => notes.get(t?.descriptor.uuid)?.text ?? null;
+  /** The tab whose banner you waved off (Keep) on this visit; a visit ends when you switch away. */
+  let noteKeptFor: string | null = null;
+  /** The banner is a note editor for the active tab (the header's note button, Edit). */
+  let noteEditing = false;
   /** Id of the tab currently being drag-reordered, or null when idle. */
   let dragTabId: string | null = null;
 
@@ -711,6 +734,10 @@ export function mountShell(appEl: HTMLElement): void {
   }
 
   function activateTab(id: string) {
+    if (id !== activeTabId) {
+      noteKeptFor = null;
+      noteEditing = false;
+    }
     swapSideFor(id);
     for (const t of tabs) {
       const isActive = t.id === id;
@@ -1178,6 +1205,8 @@ export function mountShell(appEl: HTMLElement): void {
     const termIco = el("span", "tab-kind-ico");
     termIco.title = "Plain terminal — no transcript";
     termIco.append(icon("terminal", 11, 2));
+    const noteIco = el("span", "tab-note-ico");
+    noteIco.append(icon("note", 11, 2));
 
     // Two-line text stack: title, then the peer name other sessions message it
     // by, or the launch dir (like the rail's chip) when it has none.
@@ -1208,7 +1237,7 @@ export function mountShell(appEl: HTMLElement): void {
     const ok = el("button", "tab-approved");
     ok.textContent = "✓";
     ok.title = "Its PR was approved — open it";
-    const v: TabView = { tab, badge, termIco, textEl, labelEl, subEl, clockEl, ok, snooze, close, searchCls: [], approvedPr: null };
+    const v: TabView = { tab, badge, termIco, noteIco, textEl, labelEl, subEl, clockEl, ok, snooze, close, searchCls: [], approvedPr: null };
     ok.addEventListener("click", (e) => {
       e.stopPropagation();
       const target = v.approvedPr ? peekTarget(v.approvedPr) : null;
@@ -1226,7 +1255,14 @@ export function mountShell(appEl: HTMLElement): void {
     const peer = item?.peer ?? null;
     const ago = item?.lastPromptAt ? relativeRecency(item.lastPromptAt, Date.now()) : "";
     const sent = ago ? `last message ${ago === "just now" ? ago : `${ago} ago`}` : null;
-    setTitle(tab, [t.descriptor.label, peer, t.descriptor.cwd, sent].filter(Boolean).join("\n"));
+    const note = noteOfTab(t);
+    setTitle(
+      tab,
+      [t.descriptor.label, peer, t.descriptor.cwd, sent, note ? `\nnote to self: ${note}` : null]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    tab.classList.toggle("tab--noted", !!note);
     const searchCls = tabSearch.classFor(t.id);
     for (const c of v.searchCls) if (!searchCls.includes(c)) tab.classList.remove(c);
     tab.classList.add(...searchCls);
@@ -1267,6 +1303,7 @@ export function mountShell(appEl: HTMLElement): void {
     syncChildren(tab, [
       v.badge,
       ...(t.descriptor.kind === "terminal" ? [v.termIco] : []),
+      ...(note ? [v.noteIco] : []),
       v.textEl,
       ...(clock ? [v.clockEl] : []),
       ...(v.approvedPr ? [v.ok] : []),
@@ -1280,13 +1317,26 @@ export function mountShell(appEl: HTMLElement): void {
   // Terminal header — breadcrumb (cwd) + state chip for the active tab
   // ------------------------------------------------------------------
 
+  // The header's right side keeps its elements across renders (renderTermHeader runs
+  // on every roster poll): a button rebuilt under the pointer eats the click.
+  const termHeaderRight = el("span", "term-header-right");
+  const termStateChip = el("span", "chip");
+  const noteBtn = el("button", "icon-btn term-note-btn");
+  noteBtn.type = "button";
+  noteBtn.append(icon("note", 13));
+  noteBtn.addEventListener("click", () => {
+    noteEditing = true;
+    noteKeptFor = null;
+    renderNoteBanner();
+  });
+
   function renderTermHeader() {
-    termHeader.innerHTML = "";
     const t = activeTab();
     if (!t) {
       const crumb = el("span", "term-crumb");
       crumb.textContent = "no open session";
-      termHeader.append(crumb);
+      syncChildren(termHeader, [crumb]);
+      renderNoteBanner();
       return;
     }
 
@@ -1305,12 +1355,132 @@ export function mountShell(appEl: HTMLElement): void {
       crumb.append(base);
     }
 
-    const right = el("span", "term-header-right");
-    const stateChip = el("span", "chip");
-    stateChip.textContent = t.dead ? "exited" : t.state;
-    right.append(stateChip);
+    const note = noteOfTab(t);
+    noteBtn.classList.toggle("icon-btn--active", !!note);
+    setTitle(
+      noteBtn,
+      note
+        ? "Edit your note to self on this session"
+        : "Leave a note to self: what has to happen before you come back to this",
+    );
+    setText(termStateChip, t.dead ? "exited" : t.state);
+    syncChildren(termHeaderRight, t.descriptor.uuid ? [noteBtn, termStateChip] : [termStateChip]);
+    syncChildren(termHeader, [crumb, termHeaderRight]);
+    renderNoteBanner();
+  }
 
-    termHeader.append(crumb, right);
+  // The note banner over the terminal: the active tab's note to self, raised each
+  // time you come back to it, or its editor.
+  const noteBanner = el("div", "note-banner");
+  let noteBannerFor: { tabId: string; editing: boolean; text: string } | null = null;
+
+  function renderNoteBanner() {
+    const t = activeTab();
+    const note = noteOfTab(t);
+    const uuid = t?.descriptor.uuid;
+    const editing = !!t && !!uuid && noteEditing;
+    const show = !!t && !!uuid && (editing || (!!note && noteKeptFor !== t.id));
+    if (!show) {
+      noteBannerFor = null;
+      noteBanner.remove();
+      return;
+    }
+    // Already showing this: leave it be (an editor keeps what's being typed).
+    const want = { tabId: t.id, editing, text: note ?? "" };
+    if (noteBanner.isConnected && noteBannerFor &&
+        noteBannerFor.tabId === want.tabId && noteBannerFor.editing === want.editing &&
+        (editing || noteBannerFor.text === want.text)) {
+      return;
+    }
+    noteBannerFor = want;
+    noteBanner.replaceChildren();
+    noteBanner.classList.toggle("note-banner--editing", editing);
+    const head = el("div", "note-banner-head");
+    head.append(icon("note", 12));
+    const label = el("span");
+    label.textContent = editing ? "note to self" : "before you dig in";
+    head.append(label);
+    const backToTerm = () => t.handle.term.focus();
+
+    if (editing) {
+      const box = document.createElement("textarea");
+      box.className = "note-banner-input";
+      box.rows = 3;
+      box.value = note ?? "";
+      box.placeholder = "What has to happen before you come back to this? (empty clears it)";
+      const save = () => {
+        notes.set(uuid, box.value);
+        noteEditing = false;
+        // Just written: no need to read it back to you on this visit.
+        noteKeptFor = t.id;
+        renderNoteBanner();
+        backToTerm();
+      };
+      const cancel = () => {
+        noteEditing = false;
+        noteKeptFor = t.id;
+        renderNoteBanner();
+        backToTerm();
+      };
+      box.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          save();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          cancel();
+        }
+      });
+      const actions = el("div", "note-banner-actions");
+      const saveBtn = el("button", "note-banner-btn note-banner-btn--primary");
+      saveBtn.type = "button";
+      saveBtn.textContent = "Save";
+      saveBtn.title = "Save (Ctrl+Enter)";
+      saveBtn.addEventListener("click", save);
+      const cancelBtn = el("button", "note-banner-btn");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.title = "Cancel (Esc)";
+      cancelBtn.addEventListener("click", cancel);
+      actions.append(cancelBtn, saveBtn);
+      noteBanner.append(head, box, actions);
+      termStack.append(noteBanner);
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+      return;
+    }
+
+    const text = el("div", "note-banner-text");
+    text.textContent = note ?? "";
+    const actions = el("div", "note-banner-actions");
+    const edit = el("button", "note-banner-btn");
+    edit.type = "button";
+    edit.textContent = "Edit";
+    edit.addEventListener("click", () => {
+      noteEditing = true;
+      renderNoteBanner();
+    });
+    const keep = el("button", "note-banner-btn");
+    keep.type = "button";
+    keep.textContent = "Keep";
+    keep.title = "Keep the note, hide it for now (it comes back next time you return)";
+    keep.addEventListener("click", () => {
+      noteKeptFor = t.id;
+      renderNoteBanner();
+      backToTerm();
+    });
+    const done = el("button", "note-banner-btn note-banner-btn--primary");
+    done.type = "button";
+    done.textContent = "Done";
+    done.title = "It's happened: clear the note";
+    done.addEventListener("click", () => {
+      notes.set(uuid, "");
+      backToTerm();
+    });
+    actions.append(edit, keep, done);
+    noteBanner.append(head, text, actions);
+    termStack.append(noteBanner);
   }
 
   // ------------------------------------------------------------------
@@ -1759,6 +1929,10 @@ export function mountShell(appEl: HTMLElement): void {
         void refreshRoster();
       },
       onRefresh: () => void refreshRoster(),
+      notes: {
+        get: (uuid) => notes.get(uuid)?.text ?? null,
+        set: (uuid, text) => notes.set(uuid, text),
+      },
       hasPlanReview: (row) =>
         !!row.uuid && artifactDock.reviews().some((r) => r.sessionId === row.uuid),
       hasOutbox: (row) =>

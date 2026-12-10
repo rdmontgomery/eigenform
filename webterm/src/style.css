@@ -765,6 +765,20 @@ a.rail-feed-title:hover { text-decoration: underline; }
   white-space: nowrap;
 }
 /* The name peers message this session by (`app-dd`), while it runs. */
+/* A note to self in place of the peer name and count. */
+.rail-row-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--tx-2);
+}
+.rail-row-note svg { flex-shrink: 0; color: var(--accent); }
+/* The note gives way before the project chip does. */
+.rail-row--noted .rail-row-project { flex-shrink: 0; max-width: 45%; }
+.rail-row-note-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
 .rail-row-peer {
   font-family: var(--font-mono);
   font-size: 9.5px;
@@ -866,6 +880,42 @@ a.rail-feed-title:hover { text-decoration: underline; }
   background: color-mix(in oklch, var(--accent) 26%, transparent);
   border-color: var(--accent);
 }
+.forest-preview-notebox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line);
+}
+.forest-preview-notebox[hidden] { display: none; }
+.forest-preview-notehead {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--tx-3);
+}
+.forest-preview-notebox--set .forest-preview-notehead { color: var(--accent); }
+.forest-preview-note,
+.note-banner-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 2.6em;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--tx);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+}
+.forest-preview-note:focus,
+.note-banner-input:focus { border-color: color-mix(in oklch, var(--accent) 55%, var(--line)); }
+.forest-preview-note::placeholder,
+.note-banner-input::placeholder { color: var(--tx-3); }
+
 .forest-preview-copies {
   grid-area: copy;
   display: flex;
@@ -1027,6 +1077,11 @@ a.rail-feed-title:hover { text-decoration: underline; }
   max-width: 260px;              /* give the tab in focus room to show its full label */
 }
 .tab--dead { opacity: 0.55; }
+/* Parked (a note to self, notes.ts): the tab sits back, all but its note glyph,
+   which is the thing to see. Hover brings it most of the way forward. */
+.tab-note-ico { display: inline-flex; flex-shrink: 0; color: var(--accent); }
+.tab--noted:not(.tab--active) > :not(.tab-note-ico) { opacity: 0.42; transition: opacity 0.12s; }
+.tab--noted:not(.tab--active):hover > :not(.tab-note-ico) { opacity: 0.8; }
 
 /* ── Find tab (tab-search.ts) ──────────────────────────────────────────── */
 .tab-search {
@@ -1645,6 +1700,58 @@ a.rail-feed-title:hover { text-decoration: underline; }
   min-width: 0;
   overflow: hidden;
 }
+
+/* A parked session's note to self, raised over the terminal when you come back
+   (or its editor, from the header's note button). */
+.note-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: min(560px, calc(100% - 32px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px -8px rgba(0, 0, 0, 0.55);
+  color: var(--tx);
+}
+.note-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.note-banner-text {
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.note-banner-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.note-banner-btn {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  color: var(--tx-2);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.note-banner-btn:hover { color: var(--tx); background: var(--raised-2); }
+.note-banner-btn--primary { color: var(--tx); border-color: color-mix(in oklch, var(--accent) 55%, var(--line)); }
+.term-note-btn { width: 24px; height: 24px; }
 
 .term-pane {
   position: absolute;

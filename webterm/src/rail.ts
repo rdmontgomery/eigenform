@@ -11,6 +11,7 @@ import { adoptPtyOverrides, filterRows, type RosterRow } from "./roster.ts";
 import { splitPinned } from "./pins.ts";
 import { ageGroup, relativeRecency, type AgeGroup } from "./shell-helpers.ts";
 import { dotClasses, dotTitle, inkVar, livenessTag } from "./status.ts";
+import { noteLine } from "./notes.ts";
 
 const LS_OVERRIDES = "eigenform:term:overrides:v1";
 const LS_GROUPS = "eigenform:term:rail-groups:v1";
@@ -56,6 +57,8 @@ export interface RailDeps {
   onTogglePin?: (row: RosterRow) => void;
   /** True when an overstory tab holds the row's session (the preview says so). */
   hasTab?: (row: RosterRow) => boolean;
+  /** Your note to self on a session (notes.ts): shown on its row, edited in the preview. */
+  notes?: { get(uuid: string): string | null; set(uuid: string, text: string): void };
 }
 
 export interface RailHandle {
@@ -72,6 +75,8 @@ export interface RailHandle {
   /** Replace the pinned session uuids (oldest pin first) and re-render. */
   setPins(uuids: readonly string[]): void;
   isPinned(row: RosterRow): boolean;
+  /** Redraw the open preview's changeable parts (its pin, place, note). */
+  refreshPreview(): void;
 }
 
 export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
@@ -188,6 +193,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     onFork: (newUuid, text) => deps.onFork(newUuid, text),
     ...(deps.onTogglePin ? { onTogglePin: deps.onTogglePin, isPinned } : {}),
     ...(deps.hasTab ? { hasTab: deps.hasTab } : {}),
+    ...(deps.notes ? { notes: deps.notes } : {}),
     onRename: (row) => renameRow(row),
   });
 
@@ -389,6 +395,8 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   }
 
   /** The row's element: the one it had while what it shows is unchanged. */
+  const noteOf = (row: RosterRow) => (row.uuid ? (deps.notes?.get(row.uuid) ?? null) : null);
+
   function railRow(row: RosterRow, now: number): HTMLElement {
     const sig = JSON.stringify([
       row.label,
@@ -405,6 +413,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       isPinned(row),
       !!row.uuid,
       deps.hasTab?.(row) ?? true,
+      noteOf(row),
     ]);
     return rowCache.get(row.key, sig, () => renderRailRow(row, now));
   }
@@ -448,13 +457,25 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       engine.title = "OpenAI Codex CLI thread — opens with `codex resume`";
       meta.append(engine);
     }
-    if (row.peer) {
+    // A note to self takes the place of the peer name and count: it's what you need
+    // when you come back, and why you might not yet.
+    const note = noteOf(row);
+    if (note) {
+      item.classList.add("rail-row--noted");
+      const n = el("span", "rail-row-note");
+      n.append(icon("note", 10));
+      const text = el("span", "rail-row-note-text");
+      text.textContent = noteLine(note);
+      n.append(text);
+      n.title = `Note to self:\n${note}`;
+      meta.append(n);
+    } else if (row.peer) {
       const peer = el("span", "rail-row-peer");
       peer.textContent = row.peer;
       peer.title = "The name other Claude sessions use to message this one";
       meta.append(peer);
     }
-    if (row.msgCount !== undefined) {
+    if (!note && row.msgCount !== undefined) {
       const count = el("span", "rail-row-count");
       count.textContent = `~${row.msgCount}`;
       meta.append(count);
@@ -553,5 +574,6 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       preview.refresh();
     },
     isPinned,
+    refreshPreview: () => preview.refresh(),
   };
 }

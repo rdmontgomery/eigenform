@@ -29,6 +29,8 @@ export interface ForestPreviewOptions {
   isPinned?: (row: RosterRow) => boolean;
   /** Rename the previewed session (the rail edits its label in place). */
   onRename?: (row: RosterRow) => void;
+  /** Notes to self (notes.ts): the preview shows and edits the session's. */
+  notes?: { get(uuid: string): string | null; set(uuid: string, text: string): void };
   /** True when an overstory tab holds this session: Launch then just goes to it. */
   hasTab?: (row: RosterRow) => boolean;
 }
@@ -184,8 +186,49 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
 
   head.append(cwdEl, metaEl, copies, launchBtn);
 
+  // The note to self: what has to happen before this session is worth coming back
+  // to. Saved when you leave the box or press Ctrl+Enter; Esc puts it back.
+  const noteBox = el("div", "forest-preview-notebox");
+  const noteHead = el("label", "forest-preview-notehead");
+  noteHead.textContent = "note to self";
+  const noteEl = document.createElement("textarea");
+  noteEl.className = "forest-preview-note";
+  noteEl.rows = 2;
+  noteEl.spellcheck = true;
+  noteEl.placeholder = "What has to happen before you come back to this?";
+  noteHead.htmlFor = noteEl.id = "forest-preview-note";
+  noteBox.append(noteHead, noteEl);
+  const noteUuid = () => currentRow?.uuid ?? null;
+  const saveNote = () => {
+    const uuid = noteUuid();
+    if (uuid) opts.notes?.set(uuid, noteEl.value);
+  };
+  noteEl.addEventListener("blur", saveNote);
+  noteEl.addEventListener("keydown", (e) => {
+    // Keep keys here off the rail's keyboard nav (Enter launches, arrows move).
+    e.stopPropagation();
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveNote();
+      noteEl.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      renderNote(true);
+      noteEl.blur();
+    }
+  });
+  function renderNote(force = false) {
+    const uuid = noteUuid();
+    noteBox.hidden = !opts.notes || !uuid;
+    // Don't yank text from under the cursor: a note being typed wins until it's saved.
+    if (!force && document.activeElement === noteEl) return;
+    const text = uuid ? (opts.notes?.get(uuid) ?? "") : "";
+    if (noteEl.value !== text) noteEl.value = text;
+    noteBox.classList.toggle("forest-preview-notebox--set", !!text);
+  }
+
   const bodyHost = el("div", "forest-preview-body");
-  float.append(head, bodyHost);
+  float.append(head, noteBox, bodyHost);
   document.body.append(float);
 
   let drawer: DrawerHandle | null = null;
@@ -223,9 +266,12 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     copyLink.reset();
     renderPin();
     renameBtn.hidden = !opts.onRename || !(row.uuid ?? row.ptyId);
+    renderNote(true);
   }
 
   function show(row: RosterRow, anchor: HTMLElement) {
+    // Moving to another row while typing: the note goes to the row it was typed on.
+    if (document.activeElement === noteEl && currentRow?.uuid !== row.uuid) saveNote();
     currentRow = row;
     open = true;
     renderMeta(row);
@@ -257,6 +303,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
   }
 
   function hide() {
+    if (document.activeElement === noteEl) saveNote();
     open = false;
     currentRow = null;
     clearDrawer();
@@ -302,6 +349,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     refresh() {
       renderPin();
       renderPlace();
+      renderNote();
     },
     destroy() {
       copyName.stop();
