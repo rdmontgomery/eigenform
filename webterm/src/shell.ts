@@ -7,7 +7,7 @@
  *   rail-links.ts  the rail's Links section (URLs in the active tab's chat)
  *   rail-feeds.ts  the rail's Needs you section (local feeds)
  *   side-panel.ts  the one slot right of the terminal: inspect · artifact · PR
- *   dock.ts        inspect view: graph + reach map + transcript + events, splitters
+ *   dock.ts        inspect view: graph + transcript + events, splitter
  *   peek-pane.ts   PR / Jira ticket view (peek.ts: pure core; pr-watch.ts: approvals)
  *   appearance.ts  color scheme + terminal font, their popovers, ⌘ zoom keys
  *   status.ts      status-dot / ink presentation shared by rail + overstory
@@ -449,7 +449,7 @@ export function mountShell(appEl: HTMLElement): void {
   // termStack holds the stacked term panes; the dock sits beside it (flex row)
   // and pushes it narrower when open, rather than floating over it.
   const termStack = el("div", "term-stack");
-  // The inspect dock (reach map + transcript + events) sits beside the stack.
+  // The inspect dock (graph + transcript + events) sits beside the stack.
   const dock = mountDock({
     onFork: (newUuid, text) => {
       openTabWithQuery(`?session=${encodeURIComponent(newUuid)}`, {
@@ -1046,7 +1046,7 @@ export function mountShell(appEl: HTMLElement): void {
   }
 
   // ------------------------------------------------------------------
-  // Top bar: global controls (theme · reach · drawer)
+  // Top bar: global controls (theme · drawer)
   // ------------------------------------------------------------------
 
   /** Bring the topbar buttons up to date in place: syncDock() calls this on every

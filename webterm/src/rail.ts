@@ -404,6 +404,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       relativeRecency(row.recency, now),
       isPinned(row),
       !!row.uuid,
+      deps.hasTab?.(row) ?? true,
     ]);
     return rowCache.get(row.key, sig, () => renderRailRow(row, now));
   }
@@ -458,13 +459,16 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       count.textContent = `~${row.msgCount}`;
       meta.append(count);
     }
-    const tag = livenessTag(row.activity, row.liveness);
+    const tag = livenessTag(row.activity, row.liveness, deps.hasTab?.(row) ?? true);
     if (tag) {
       const live = el("span", "rail-row-live");
       if (row.liveness === "external") live.classList.add("rail-row-live--external");
       if (row.activity !== "idle") live.classList.add(`rail-row-live--${row.activity}`);
       live.textContent = tag;
-      live.title = dotTitle(row.activity, row.liveness);
+      live.title =
+        tag === "· detached"
+          ? "Running in eigenform with no tab open: double-click attaches one"
+          : dotTitle(row.activity, row.liveness);
       meta.append(live);
     }
     body.append(labelEl, meta);

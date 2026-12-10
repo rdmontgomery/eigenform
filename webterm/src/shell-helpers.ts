@@ -155,7 +155,7 @@ export interface TabDescriptor {
    * "claude" (default, absent for every pre-existing saved tab) spawns a Claude
    * Code session. "terminal" spawns a plain shell — it never gets a `uuid` (no
    * JSONL), so it can't be resumed after a reload (see reconcileTabs: no ptyId
-   * live + no uuid → dropped), and the drawer/reach map/rail Links section stay
+   * live + no uuid → dropped), and the drawer/rail Links section stay
    * on their empty state for the tab's whole life.
    */
   kind?: "claude" | "terminal";
