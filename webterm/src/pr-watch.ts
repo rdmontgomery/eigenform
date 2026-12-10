@@ -37,6 +37,8 @@ export interface PrWatchHandle {
   /** You opened it: no longer fresh. */
   ack(url: string): void;
   isFresh(url: string): boolean;
+  /** Approved (and open) at the last read, by the watcher or the panel. */
+  approved(url: string): boolean;
   /** The PR button's badge (`✓2`), undefined when nothing's fresh. */
   badge(): string | undefined;
   badgeTitle(): string;
@@ -93,14 +95,14 @@ export function createPrWatch(deps: {
     const approved = isApproved(status) && status.state === "OPEN";
     const before = saved.seen[url];
     saved.seen[url] = approved;
-    let changed = false;
+    // A first read that finds it approved isn't news, but it does repaint (the Links icon).
+    let changed = (before ?? false) !== approved;
     if (before === false && approved) {
       saved.fresh[url] = status.title ?? url;
       changed = true;
       deps.onApproved?.(url, status);
     } else if (!approved && url in saved.fresh) {
       delete saved.fresh[url];
-      changed = true;
     }
     save();
     if (changed) deps.onChange();
@@ -121,6 +123,7 @@ export function createPrWatch(deps: {
       deps.onChange();
     },
     isFresh: (url) => url in saved.fresh,
+    approved: (url) => saved.seen[url] === true,
     badge() {
       const n = Object.keys(saved.fresh).length;
       return n ? `✓${n}` : undefined;

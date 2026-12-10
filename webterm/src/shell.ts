@@ -269,14 +269,16 @@ export function mountShell(appEl: HTMLElement): void {
   plusBtn.addEventListener("click", () => openPicker(plusBtn));
   // Drop on the overstory's empty background (past the last tab) — append the
   // dragged tab at the end. Per-tab drop handlers (in renderOverstory) target
-  // e.target === a .tab element, so this only fires on the bare overstory.
-  overstory.addEventListener("dragover", (e) => {
-    if (!dragTabId || e.target !== overstory) return;
+  // e.target === a .tab element, so this only fires on the bare overstory. In rows
+  // the overstory has no box of its own (style.css), and the bare bar stands in.
+  const bareStrip = (t: EventTarget | null) => t === overstory || (tabRows && t === topbar);
+  topbar.addEventListener("dragover", (e) => {
+    if (!dragTabId || !bareStrip(e.target)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
   });
-  overstory.addEventListener("drop", (e) => {
-    if (e.target !== overstory) return;
+  topbar.addEventListener("drop", (e) => {
+    if (!bareStrip(e.target)) return;
     e.preventDefault();
     const draggedId = dragTabId;
     dragTabId = null;
@@ -422,7 +424,9 @@ export function mountShell(appEl: HTMLElement): void {
         };
       }),
   });
-  topbar.append(railBtn, tabSearch.el, sortBtn, tabCanvas.button, overstory, controls);
+  // The controls come before the strip so rows can float them right of the first row;
+  // a single row puts them back at the end (style.css, `order`).
+  topbar.append(railBtn, tabSearch.el, sortBtn, tabCanvas.button, controls, overstory);
   // Tabs wrapped into rows (the sort menu's toggle): the bar grows a row at a time once
   // they don't fit, and the terminal below re-fits whenever its height changes.
   let tabRows = localStorage.getItem(LS_TAB_ROWS) === "1";
@@ -473,6 +477,7 @@ export function mountShell(appEl: HTMLElement): void {
       renderControls();
       renderOverstory();
       renderSideStrip();
+      links.refresh();
     },
     onApproved: (url, status) => {
       if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
@@ -1035,7 +1040,7 @@ export function mountShell(appEl: HTMLElement): void {
 
   // Rail "Links" — URLs mentioned in the active tab's chat (see rail-links.ts).
   // Always mounted; tracks the active tab's uuid via syncLinks() (from syncDock).
-  const links = mountRailLinks(railLinks);
+  const links = mountRailLinks(railLinks, { prApproved: (url) => prWatch.approved(url) });
   function syncLinks() {
     links.sync(activeTab()?.descriptor.uuid ?? null);
   }

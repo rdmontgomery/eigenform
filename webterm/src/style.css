@@ -585,6 +585,7 @@ a.rail-feed-title:hover { text-decoration: underline; }
 }
 .rail-link-row:hover { background: var(--raised-2); }
 .rail-link-row svg { flex-shrink: 0; color: var(--tx-3); }
+.rail-link-row--approved svg { color: var(--ink-violet); }
 .rail-link-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1183,32 +1184,39 @@ a.rail-feed-title:hover { text-decoration: underline; }
 
 /* Tabs wrapped into rows (sort menu → Wrap into rows): the bar grows a row at a time
    once the tabs no longer fit, up to four rows before the rows scroll. The buttons
-   around the strip stay on the first row. */
+   around the strip stay on the first row; the rows below run the bar's full width.
+   That's text flowing round floats: the bar turns block, the buttons float left and
+   the controls right (they come before the strip in the DOM for this; in a single row
+   `order` puts them back at the end), the strip's own box dissolves, and the tabs are
+   inline boxes in the bar's lines. The bar is the scroller then. */
+.topbar > .topbar-controls { order: 1; }
 .topbar--rows {
   --tab-row-h: 36px;
+  display: block;
   height: auto;
   min-height: var(--topbar-h);
-  align-items: flex-start;
+  max-height: calc(var(--tab-row-h) * 4 + 1px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
+.topbar--rows > .topbar-rail-btn,
 .topbar--rows > .tab-search,
-.topbar--rows > .topbar-controls { height: var(--topbar-h); }
-.topbar--rows > .icon-btn {
-  align-self: flex-start;
-  margin-top: calc((var(--topbar-h) - 28px) / 2);
-}
+.topbar--rows > .icon-btn { float: left; }
+.topbar--rows > .topbar-controls { float: right; }
+/* Floats a row tall, no more: a taller one would shorten the second row too. */
+.topbar--rows > .tab-search,
+.topbar--rows > .topbar-controls { height: var(--tab-row-h); }
+.topbar--rows > .icon-btn { margin-top: calc((var(--tab-row-h) - 28px) / 2); }
 /* Rows: each tab is as wide as its title, up to 300px (about 30 characters beside
    the clock and buttons; session titles are often whole first prompts, and the full
    one is in the tab's tooltip), and rows end where their tabs do. Clicking a tab must not change its width, or it (and every tab after
    it) rewraps: so in rows the active tab keeps the inactive sizing, the label one
    weight, and every tab reserves the snooze / close buttons' room (hidden, not
    removed, until hover or active). */
-.topbar--rows .overstory {
-  flex-wrap: wrap;
-  align-content: flex-start;
-  overflow-x: hidden;
-  overflow-y: auto;
-  max-height: calc(var(--tab-row-h) * 4);
-}
+.topbar--rows .overstory { display: contents; }
+.topbar--rows .tab,
+.topbar--rows .tab-new { display: inline-flex; vertical-align: top; }
 .topbar--rows .tab,
 .topbar--rows .tab--active { flex: 0 0 auto; min-width: 0; max-width: min(300px, 100%); }
 .topbar--rows .tab-text { flex: 0 1 auto; }
