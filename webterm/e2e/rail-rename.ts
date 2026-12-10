@@ -1,10 +1,11 @@
-// Inline rename in the forest rail, end to end in the real app: double-click a
-// row's label, type a name with spaces, Enter commits it as a localStorage
+// Inline rename in the forest rail, end to end in the real app: select a row,
+// press the preview's Rename (or F2), type a name with spaces, Enter commits it as a localStorage
 // override. Rows used to be <button>s, and a button turns a Space typed in a
 // nested <input> into a click on itself — which reselected the row, blurred
 // the editor and committed the name mid-word. Also covers the neighborhood:
 // Enter must not launch the row, Esc must actually close the editor, clicks
-// inside the editor stay in it, and clearing the name drops the override.
+// inside the editor stay in it, and clearing the name drops the override. A
+// double-click on the label reopens the session, like anywhere else on the row.
 //
 // Run: `pnpm test:browser`. Set CHROMIUM_PATH to use a preinstalled binary.
 import { test, before, after } from "node:test";
@@ -83,7 +84,8 @@ const overrides = () =>
 const tabCount = () => page.$$eval(".tab", (els) => els.length);
 
 async function openEditor(label: string) {
-  await page.dblclick(`.rail-row-label:text-is('${label}')`);
+  await page.click(`.rail-row-label:text-is('${label}')`);
+  await page.click(".forest-preview-rename");
   await page.waitForSelector(".rail-rename-input:focus");
 }
 
@@ -133,4 +135,20 @@ test("committing an unchanged name stores no override", async () => {
   await page.keyboard.press("Enter");
   await page.waitForSelector(".rail-row-label:text-is('other')");
   assert.deepEqual(await overrides(), {});
+});
+
+test("F2 on a selected row opens the editor", async () => {
+  await page.click(".rail-row-label:text-is('other')");
+  await page.keyboard.press("F2");
+  await page.waitForSelector(".rail-rename-input:focus");
+  assert.equal(await page.inputValue(".rail-rename-input"), "other");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".rail-row-label:text-is('other')");
+});
+
+test("double-clicking the label reopens the session, with no editor", async () => {
+  const tabs = await tabCount();
+  await page.dblclick(".rail-row-label:text-is('other')");
+  await page.waitForFunction((n) => document.querySelectorAll(".tab").length > n, tabs);
+  assert.equal(await page.$(".rail-rename-input"), null, "no editor");
 });

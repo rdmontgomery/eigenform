@@ -188,7 +188,14 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     onFork: (newUuid, text) => deps.onFork(newUuid, text),
     ...(deps.onTogglePin ? { onTogglePin: deps.onTogglePin, isPinned } : {}),
     ...(deps.hasTab ? { hasTab: deps.hasTab } : {}),
+    onRename: (row) => renameRow(row),
   });
+
+  /** Rename a shown row in place (its label turns into the editor). */
+  function renameRow(row: RosterRow) {
+    const labelEl = rowEls.get(row.key)?.querySelector<HTMLElement>(".rail-row-label");
+    if (labelEl) startRename(latestRows.get(row.key) ?? row, labelEl);
+  }
 
   /** Focus a row: mark it selected and float its preview. */
   function selectRow(row: RosterRow) {
@@ -221,7 +228,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   }
 
   // Keyboard nav for the forest: ↑/↓ move selection (driving the preview),
-  // Enter launches, Esc dismisses. Ignored while a rename input has focus so
+  // Enter launches, F2 renames, Esc dismisses. Ignored while a rename input has focus so
   // typing is never hijacked. The search box is a sibling of railScroll, so its
   // own typing is unaffected; ArrowDown from search jumps into the list.
   railScroll.addEventListener("keydown", (e) => {
@@ -238,6 +245,12 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
         e.preventDefault();
         deps.onLaunch(row);
         preview.hide();
+      }
+    } else if (e.key === "F2") {
+      const row = visibleRows.find((r) => r.key === selectedKey);
+      if (row) {
+        e.preventDefault();
+        renameRow(row);
       }
     } else if (e.key === " ") {
       // What Space did when rows were <button>s: select the focused row.
@@ -464,7 +477,9 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     if (isPinned(row)) item.classList.add("rail-row--pinned");
 
     // Single click / focus → select + preview (no launch). Launch is a separate
-    // commit: double-click, Enter, or the float's Launch button.
+    // commit: double-click (the label included), Enter, or the float's Launch button.
+    // Rename lives in the preview (and F2), not on a double-click: reopening is
+    // what a double-click on a session is for.
     const key = row.key;
     const current = () => latestRows.get(key) ?? row;
     item.addEventListener("click", () => selectRow(current()));
@@ -472,12 +487,6 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       e.preventDefault();
       deps.onLaunch(current());
       preview.hide();
-    });
-
-    // Double-click label → inline rename → localStorage override.
-    labelEl.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      startRename(current(), labelEl);
     });
 
     return item;

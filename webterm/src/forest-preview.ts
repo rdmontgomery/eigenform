@@ -7,7 +7,7 @@
  *   - STATIC snapshot: the transcript is rendered once per focus via the shared
  *     drawer renderer in `live: false` mode (no SSE). Re-focusing re-fetches.
  *   - Meta header: cwd (project-tinted) and Launch, then last activity, model and
- *     where the session runs; Pin and the copy buttons on a line of their own. The
+ *     where the session runs; Pin, Rename and the copy buttons on a line of their own. The
  *     turn count is the transcript header's (the rail's ~N counts closed turns only).
  *   - Separate from the docked inspect panel: the dock means "active session",
  *     the float means "browsing, not committed yet".
@@ -27,6 +27,8 @@ export interface ForestPreviewOptions {
   /** Pin or unpin the previewed session. Without it there is no Pin button. */
   onTogglePin?: (row: RosterRow) => void;
   isPinned?: (row: RosterRow) => boolean;
+  /** Rename the previewed session (the rail edits its label in place). */
+  onRename?: (row: RosterRow) => void;
   /** True when an overstory tab holds this session: Launch then just goes to it. */
   hasTab?: (row: RosterRow) => boolean;
 }
@@ -165,13 +167,20 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
       : "Keep this session at the top of the rail";
     pinBtn.classList.toggle("forest-preview-pin--on", on);
   }
-  // Pin, then the copies as one segmented group: "copy  peer | id | link".
+  const renameBtn = el("button", "forest-preview-copy forest-preview-rename");
+  renameBtn.type = "button";
+  renameBtn.textContent = "Rename";
+  renameBtn.title = "Rename this session (F2)";
+  renameBtn.addEventListener("click", () => {
+    if (currentRow) opts.onRename?.(currentRow);
+  });
+  // Pin and Rename, then the copies as one segmented group: "copy  peer | id | link".
   const copyGroup = el("div", "forest-preview-copygroup");
   const copyLabel = el("span", "forest-preview-copylabel");
   copyLabel.textContent = "copy";
   copyGroup.append(copyLabel, copyName.btn, copyId.btn, copyLink.btn);
   const copies = el("div", "forest-preview-copies");
-  copies.append(pinBtn, copyGroup);
+  copies.append(pinBtn, renameBtn, copyGroup);
 
   head.append(cwdEl, metaEl, copies, launchBtn);
 
@@ -213,6 +222,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     copyId.reset();
     copyLink.reset();
     renderPin();
+    renameBtn.hidden = !opts.onRename || !(row.uuid ?? row.ptyId);
   }
 
   function show(row: RosterRow, anchor: HTMLElement) {
