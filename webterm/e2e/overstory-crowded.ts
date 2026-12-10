@@ -164,6 +164,8 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
     }).length;
   });
   assert.equal(offscreen, 0, "no tab is scrolled off sideways");
+  const scrolls = await page.$eval(".topbar", (b) => b.scrollHeight > b.clientHeight + 1);
+  assert.equal(scrolls, false, "the bar grows to fit every row instead of scrolling");
   // Rows below the first run the bar's full width: under the buttons on the left
   // and the controls on the right, not clipped to the first row's span.
   const span = await page.$$eval(".tab", (ts) => {

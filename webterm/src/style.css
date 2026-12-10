@@ -1238,22 +1238,18 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .topbar-canvas-btn { flex-shrink: 0; margin-left: 2px; }
 
 /* Tabs wrapped into rows (sort menu → Wrap into rows): the bar grows a row at a time
-   once the tabs no longer fit, up to four rows before the rows scroll. The buttons
+   once the tabs no longer fit, as many rows as it takes, and never scrolls. The buttons
    around the strip stay on the first row; the rows below run the bar's full width.
    That's text flowing round floats: the bar turns block, the buttons float left and
    the controls right (they come before the strip in the DOM for this; in a single row
    `order` puts them back at the end), the strip's own box dissolves, and the tabs are
-   inline boxes in the bar's lines. The bar is the scroller then. */
+   inline boxes in the bar's lines. flow-root keeps the floats inside the bar. */
 .topbar > .topbar-controls { order: 1; }
 .topbar--rows {
   --tab-row-h: 36px;
-  display: block;
+  display: flow-root;
   height: auto;
   min-height: var(--topbar-h);
-  max-height: calc(var(--tab-row-h) * 4 + 1px);
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
 }
 .topbar--rows > .topbar-rail-btn,
 .topbar--rows > .tab-search,
