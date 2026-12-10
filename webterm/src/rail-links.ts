@@ -9,7 +9,7 @@
 
 import { el, KeyedEls, setText, setTitle, syncChildren } from "./dom.ts";
 import { icon } from "./icons.ts";
-import { extractUrls, groupLinks, linkLabel, pullRequest } from "./links.ts";
+import { extractUrls, groupLinks, linkLabel, pullRequest, pullRequestUrl } from "./links.ts";
 import type { LinkEntry, LinkGrouping } from "./links.ts";
 import type { Exchange } from "./turns.ts";
 import { subscribeWatch } from "./watch.ts";
@@ -41,9 +41,16 @@ function loadView(): LinksView {
 export interface RailLinksHandle {
   /** Point the section at a session (null = no session → empty). Idempotent. */
   sync(uuid: string | null): void;
+  /** What `prApproved` answers changed: repaint the PR icons. */
+  refresh(): void;
 }
 
-export function mountRailLinks(container: HTMLElement): RailLinksHandle {
+export interface RailLinksDeps {
+  /** Was this PR (its plain url) approved at the last read? The icon goes violet. */
+  prApproved?(url: string): boolean;
+}
+
+export function mountRailLinks(container: HTMLElement, deps: RailLinksDeps = {}): RailLinksHandle {
   let current: { uuid: string; unsubscribe: () => void } | null = null;
   let entries: LinkEntry[] = [];
   let folded = localStorage.getItem(LS_LINKS_FOLD) === "1";
@@ -162,13 +169,19 @@ export function mountRailLinks(container: HTMLElement): RailLinksHandle {
     renderList();
   }
 
+  const approvedPr = (url: string) => {
+    const pr = pullRequestUrl(url);
+    return !!pr && !!deps.prApproved?.(pr);
+  };
+
   function linkRow(entry: LinkEntry, withHost = true): HTMLElement {
     const row = el("a", `rail-link-row rail-link-row--${entry.source}`);
+    row.classList.toggle("rail-link-row--approved", approvedPr(entry.url));
     row.href = entry.url;
     row.target = "_blank";
     row.rel = "noopener noreferrer";
     const from = entry.source === "user" ? "you" : entry.source === "claude" ? "Claude" : "a subagent";
-    row.title = `${entry.url}\nfrom ${from}, turn ${entry.turnNumber}`;
+    row.title = `${entry.url}\nfrom ${from}, turn ${entry.turnNumber}${approvedPr(entry.url) ? "\napproved" : ""}`;
     const pr = pullRequest(entry.url);
     row.append(icon(pr ? "fork" : "globe", 12));
     const text = el("span", "rail-link-label");
@@ -179,7 +192,7 @@ export function mountRailLinks(container: HTMLElement): RailLinksHandle {
 
   /** A link's row, kept while the link and how it is labelled are unchanged. */
   function keptRow(scope: string, entry: LinkEntry, withHost = true): HTMLElement {
-    const sig = JSON.stringify([entry.url, entry.source, entry.turnNumber, withHost]);
+    const sig = JSON.stringify([entry.url, entry.source, entry.turnNumber, withHost, approvedPr(entry.url)]);
     // Two entries can share a url (a PR and a page of it); the nth copy keeps its own row.
     const base = `row\0${scope}\0${entry.url}\0${entry.source}\0${entry.turnNumber}`;
     const nth = (seenKeys.get(base) ?? 0) + 1;
@@ -239,5 +252,10 @@ export function mountRailLinks(container: HTMLElement): RailLinksHandle {
     syncChildren(list, want);
   }
 
-  return { sync };
+  return {
+    sync,
+    refresh() {
+      if (entries.length && !folded) renderList();
+    },
+  };
 }

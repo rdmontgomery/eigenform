@@ -21,10 +21,13 @@ export function dotClasses(activity: string, liveness: Liveness): string {
 
 /** Short turn-state tag for a live row's meta line; null for dead rows.
  *  External (live outside eigenform) rows are prefixed so provenance reads at a
- *  glance without hovering, complementing the hollow-ring dot. */
-export function livenessTag(activity: Activity, liveness: Liveness): string | null {
+ *  glance without hovering, complementing the hollow-ring dot. A quiet eigenform
+ *  session says "idle" only while an overstory tab holds it: X the tab and the tag
+ *  goes, or says "detached" if the process outlived the tab. */
+export function livenessTag(activity: Activity, liveness: Liveness, inTab = true): string | null {
   if (liveness === "none") return null;
-  const turn = activity === "working" ? "running" : activity === "waiting" ? "your turn" : "live";
+  if (activity === "idle" && liveness === "eigenform" && !inTab) return "· detached";
+  const turn = activity === "working" ? "running" : activity === "waiting" ? "your turn" : "idle";
   return liveness === "external" ? `· ext · ${turn}` : `· ${turn}`;
 }
 

@@ -56,7 +56,7 @@ export interface PickResult {
   /**
    * "claude" (default, plain Enter) spawns a fresh Claude Code session in the
    * directory. "terminal" (Shift+Enter, or Shift+click a row) spawns a plain
-   * shell instead — no transcript, so the drawer/reach map/rail Links section
+   * shell instead — no transcript, so the drawer/rail Links section
    * never populate for that tab.
    */
   kind: "claude" | "terminal";

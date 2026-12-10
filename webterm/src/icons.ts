@@ -24,6 +24,7 @@ const PATHS: Record<string, string> = {
   chevron: '<path d="M9 6l6 6-6 6"/>',
   copy: '<path d="M9 9h10v10H9zM5 15V5h10"/>',
   pin: '<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>',
+  note: '<path d="M5 4h14v10l-6 6H5z"/><path d="M13 20v-6h6"/>',
   fork: '<path d="M6 4v8M18 4v3a4 4 0 0 1-4 4H6"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="4" r="2"/><circle cx="6" cy="4" r="2"/>',
   stop: '<path d="M7 7h10v10H7z"/>',
   // snooze — a clock face

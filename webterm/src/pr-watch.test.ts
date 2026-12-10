@@ -74,3 +74,19 @@ test("poll does nothing until enabled, then reads each PR once", async () => {
   assert.equal(h.w.isFresh(U), true);
   assert.match(h.stored() ?? "", /"enabled":true/);
 });
+
+test("approved() answers from the last read, and a flip repaints even on a first read", () => {
+  const h = harness();
+  assert.equal(h.w.approved(U), false, "never read");
+  h.w.note(U, st("REVIEW_REQUIRED"));
+  assert.equal(h.changes(), 0, "a first read that finds nothing approved changes nothing");
+  const g = harness();
+  g.w.note(U, st("APPROVED"));
+  assert.equal(g.w.approved(U), true);
+  assert.equal(g.changes(), 1, "already approved when first seen: no alert, but a repaint");
+  g.w.note(U, st("APPROVED"));
+  assert.equal(g.changes(), 1, "unchanged: no repaint");
+  g.w.note(U, st("APPROVED", "MERGED"));
+  assert.equal(g.w.approved(U), false, "merged reads as done, not approved");
+  assert.equal(g.changes(), 2);
+});

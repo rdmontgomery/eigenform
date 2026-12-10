@@ -585,6 +585,7 @@ a.rail-feed-title:hover { text-decoration: underline; }
 }
 .rail-link-row:hover { background: var(--raised-2); }
 .rail-link-row svg { flex-shrink: 0; color: var(--tx-3); }
+.rail-link-row--approved svg { color: var(--ink-violet); }
 .rail-link-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -764,6 +765,20 @@ a.rail-feed-title:hover { text-decoration: underline; }
   white-space: nowrap;
 }
 /* The name peers message this session by (`app-dd`), while it runs. */
+/* A note to self in place of the peer name and count. */
+.rail-row-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--tx-2);
+}
+.rail-row-note svg { flex-shrink: 0; color: var(--accent); }
+/* The note gives way before the project chip does. */
+.rail-row--noted .rail-row-project { flex-shrink: 0; max-width: 45%; }
+.rail-row-note-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
 .rail-row-peer {
   font-family: var(--font-mono);
   font-size: 9.5px;
@@ -865,6 +880,42 @@ a.rail-feed-title:hover { text-decoration: underline; }
   background: color-mix(in oklch, var(--accent) 26%, transparent);
   border-color: var(--accent);
 }
+.forest-preview-notebox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line);
+}
+.forest-preview-notebox[hidden] { display: none; }
+.forest-preview-notehead {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--tx-3);
+}
+.forest-preview-notebox--set .forest-preview-notehead { color: var(--accent); }
+.forest-preview-note,
+.note-banner-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 2.6em;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--tx);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+}
+.forest-preview-note:focus,
+.note-banner-input:focus { border-color: color-mix(in oklch, var(--accent) 55%, var(--line)); }
+.forest-preview-note::placeholder,
+.note-banner-input::placeholder { color: var(--tx-3); }
+
 .forest-preview-copies {
   grid-area: copy;
   display: flex;
@@ -1026,6 +1077,11 @@ a.rail-feed-title:hover { text-decoration: underline; }
   max-width: 260px;              /* give the tab in focus room to show its full label */
 }
 .tab--dead { opacity: 0.55; }
+/* Parked (a note to self, notes.ts): the tab sits back, all but its note glyph,
+   which is the thing to see. Hover brings it most of the way forward. */
+.tab-note-ico { display: inline-flex; flex-shrink: 0; color: var(--accent); }
+.tab--noted:not(.tab--active) > :not(.tab-note-ico) { opacity: 0.42; transition: opacity 0.12s; }
+.tab--noted:not(.tab--active):hover > :not(.tab-note-ico) { opacity: 0.8; }
 
 /* ── Find tab (tab-search.ts) ──────────────────────────────────────────── */
 .tab-search {
@@ -1183,32 +1239,39 @@ a.rail-feed-title:hover { text-decoration: underline; }
 
 /* Tabs wrapped into rows (sort menu → Wrap into rows): the bar grows a row at a time
    once the tabs no longer fit, up to four rows before the rows scroll. The buttons
-   around the strip stay on the first row. */
+   around the strip stay on the first row; the rows below run the bar's full width.
+   That's text flowing round floats: the bar turns block, the buttons float left and
+   the controls right (they come before the strip in the DOM for this; in a single row
+   `order` puts them back at the end), the strip's own box dissolves, and the tabs are
+   inline boxes in the bar's lines. The bar is the scroller then. */
+.topbar > .topbar-controls { order: 1; }
 .topbar--rows {
   --tab-row-h: 36px;
+  display: block;
   height: auto;
   min-height: var(--topbar-h);
-  align-items: flex-start;
+  max-height: calc(var(--tab-row-h) * 4 + 1px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
+.topbar--rows > .topbar-rail-btn,
 .topbar--rows > .tab-search,
-.topbar--rows > .topbar-controls { height: var(--topbar-h); }
-.topbar--rows > .icon-btn {
-  align-self: flex-start;
-  margin-top: calc((var(--topbar-h) - 28px) / 2);
-}
+.topbar--rows > .icon-btn { float: left; }
+.topbar--rows > .topbar-controls { float: right; }
+/* Floats a row tall, no more: a taller one would shorten the second row too. */
+.topbar--rows > .tab-search,
+.topbar--rows > .topbar-controls { height: var(--tab-row-h); }
+.topbar--rows > .icon-btn { margin-top: calc((var(--tab-row-h) - 28px) / 2); }
 /* Rows: each tab is as wide as its title, up to 300px (about 30 characters beside
    the clock and buttons; session titles are often whole first prompts, and the full
    one is in the tab's tooltip), and rows end where their tabs do. Clicking a tab must not change its width, or it (and every tab after
    it) rewraps: so in rows the active tab keeps the inactive sizing, the label one
    weight, and every tab reserves the snooze / close buttons' room (hidden, not
    removed, until hover or active). */
-.topbar--rows .overstory {
-  flex-wrap: wrap;
-  align-content: flex-start;
-  overflow-x: hidden;
-  overflow-y: auto;
-  max-height: calc(var(--tab-row-h) * 4);
-}
+.topbar--rows .overstory { display: contents; }
+.topbar--rows .tab,
+.topbar--rows .tab-new { display: inline-flex; vertical-align: top; }
 .topbar--rows .tab,
 .topbar--rows .tab--active { flex: 0 0 auto; min-width: 0; max-width: min(300px, 100%); }
 .topbar--rows .tab-text { flex: 0 1 auto; }
@@ -1638,6 +1701,58 @@ a.rail-feed-title:hover { text-decoration: underline; }
   overflow: hidden;
 }
 
+/* A parked session's note to self, raised over the terminal when you come back
+   (or its editor, from the header's note button). */
+.note-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: min(560px, calc(100% - 32px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px -8px rgba(0, 0, 0, 0.55);
+  color: var(--tx);
+}
+.note-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.note-banner-text {
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.note-banner-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.note-banner-btn {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  color: var(--tx-2);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.note-banner-btn:hover { color: var(--tx); background: var(--raised-2); }
+.note-banner-btn--primary { color: var(--tx); border-color: color-mix(in oklch, var(--accent) 55%, var(--line)); }
+.term-note-btn { width: 24px; height: 24px; }
+
 .term-pane {
   position: absolute;
   inset: 0;
@@ -1664,7 +1779,7 @@ a.rail-feed-title:hover { text-decoration: underline; }
   scrollbar-width: none;
 }
 
-/* ── Inspect dock — session graph (top), reach + transcript, docked right ─── */
+/* ── Inspect dock — session graph (top), transcript, docked right ────────── */
 .drawer-dock {
   display: flex;
   flex-direction: column;
@@ -1688,19 +1803,6 @@ a.rail-feed-title:hover { text-decoration: underline; }
 }
 .graph-region:has(.sgraph--collapsed) { height: auto; max-height: none; flex: 0 0 auto; }
 .graph-region:has(.sgraph--collapsed) + .dock-vsplit { display: none; }
-
-/* Reach sits between the graph and the transcript, folded to its header by
-   default; opened, it takes a fixed share (no splitter of its own). */
-.reach-region {
-  position: relative;
-  height: 260px;
-  max-height: 45%;
-  flex-shrink: 0;
-  border-top: 1px solid var(--line);
-  min-height: 0;
-  display: flex;
-  overflow: hidden;
-}
 
 .transcript-region {
   position: relative;
@@ -2633,312 +2735,6 @@ a.rail-feed-title:hover { text-decoration: underline; }
   font-size: 11px;
   color: var(--st-error);
   flex: 1;
-}
-
-/* ── Reach map overlay ──────────────────────────────────────────────────── */
-/*
- * Full-host overlay (the terminal is NOT reflowed) layered above the drawer.
- * A backdrop dims the page; clicking it (or ✕ / Esc) dismisses. The scene is an
- * SVG spiderweb of the agent's tool reach with a time scrubber.
- */
-/* Reach map — fills the dock's reach region (top). `position: relative` anchors
-   its absolutely-positioned scene children (banner, tooltip, empty). */
-.reachmap {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  overflow: hidden;
-}
-
-/* Collapsed: fold the map to just its header. The dock's reach-region shrinks
-   to fit (via :has), the splitter hides, and the transcript fills the dock. */
-.reachmap--collapsed .reachmap-scene,
-.reachmap--collapsed .reachmap-controls { display: none; }
-.reach-region:has(.reachmap--collapsed) {
-  height: auto;
-  max-height: none;
-  flex: 0 0 auto;
-}
-
-.reachmap-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-  cursor: pointer;
-  user-select: none;
-}
-.reachmap-head:hover { background: var(--raised); }
-/* Caret points down when expanded, right when collapsed (rotate the chevron). */
-.reachmap-caret {
-  display: inline-flex;
-  color: var(--tx-3);
-  transform: rotate(90deg);
-  transition: transform 0.12s ease;
-  flex-shrink: 0;
-}
-.reachmap--collapsed .reachmap-caret { transform: rotate(0deg); }
-.reachmap-titlewrap { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
-.reachmap-title {
-  font-weight: 650;
-  font-size: 13px;
-  letter-spacing: 0.02em;
-  color: var(--tx);
-}
-.reachmap-summary {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--tx-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.reachmap-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px; height: 28px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--tx-2);
-  cursor: pointer;
-}
-.reachmap-close:hover { background: var(--raised-2); color: var(--tx); }
-
-/* Scene — the SVG fills it; banner/tooltip float over it. */
-.reachmap-scene { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.reachmap-svg { width: 100%; height: 100%; display: block; }
-
-.reachmap-hub-disc {
-  fill: var(--accent);
-  stroke: color-mix(in oklch, var(--accent) 55%, var(--bg));
-  stroke-width: 6;
-}
-/* Trust-zone rings — concentric guides behind the web; outer ring = off-box. */
-.reachmap-ring {
-  fill: none;
-  stroke: var(--line);
-  stroke-width: 3;
-  opacity: 0.55;
-}
-.reachmap-ring--off {
-  stroke: color-mix(in oklch, var(--st-error) 55%, transparent);
-  stroke-width: 4;
-  stroke-dasharray: 9 7;
-  opacity: 0.9;
-}
-.reachmap-ring-label {
-  fill: var(--tx-3);
-  font-family: var(--font-mono);
-  font-size: 26px;
-  opacity: 0.8;
-}
-.reachmap-ring-label--off { fill: var(--st-error); opacity: 1; }
-
-/* Font sizes are in SVG user units (viewBox is VH=1000 tall), so they scale
-   DOWN with the map when it's rendered into the small dock region — keep these
-   large so labels stay legible. */
-.reachmap-hub-label {
-  fill: var(--tx);
-  font-family: var(--font-mono);
-  font-size: 40px;
-  font-weight: 600;
-  text-anchor: middle;
-}
-.reachmap-node-label {
-  fill: var(--tx-2);
-  font-family: var(--font-mono);
-  font-size: 34px;
-  paint-order: stroke;
-  stroke: var(--bg);
-  stroke-width: 5px;
-}
-.reachmap-node { cursor: default; }
-.reachmap-node--active .reachmap-node-label { fill: var(--tx); }
-.reachmap-node--active circle { filter: drop-shadow(0 0 6px color-mix(in oklch, var(--accent) 70%, transparent)); }
-@keyframes reachmap-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
-.reachmap-node--sensitive circle { animation: reachmap-pulse 1.6s ease-in-out infinite; }
-
-.reachmap-exfil-arc {
-  fill: none;
-  stroke: var(--st-error);
-  stroke-width: 3;
-  stroke-dasharray: 3 7;
-  stroke-linecap: round;
-  opacity: 0.9;
-}
-
-.reachmap-banner {
-  position: absolute;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  max-width: 92%;
-  display: none;
-  padding: 7px 13px;
-  border-radius: var(--radius);
-  background: color-mix(in oklch, var(--st-error) 22%, var(--surface));
-  border: 1px solid color-mix(in oklch, var(--st-error) 55%, transparent);
-  color: var(--tx);
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.reachmap-banner--on { display: block; }
-
-.reachmap-tooltip {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  max-width: 60%;
-  display: none;
-  padding: 8px 11px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow);
-  pointer-events: none;
-}
-.reachmap-tooltip--on { display: block; }
-.reachmap-tip-head { font-weight: 650; font-size: 12.5px; color: var(--tx); }
-.reachmap-tip-meta { margin-top: 2px; font-family: var(--font-mono); font-size: 10.5px; color: var(--tx-3); }
-.reachmap-tip-detail {
-  margin-top: 3px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--tx-2);
-  word-break: break-all;
-}
-
-.reachmap-empty {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--tx-3);
-  font-size: 13px;
-}
-
-/* ── Alternate reach views (reachviews.ts) — cycled from the header ────────── */
-.reachmap-mode {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--tx-2);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 3px 8px;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.reachmap-mode:hover { background: var(--raised-2); color: var(--tx); }
-
-/* HTML layer that hosts every non-web view; crisp text at any dock size. */
-.reachmap-alt {
-  position: absolute;
-  inset: 0;
-  overflow: auto;
-  padding: 10px 12px;
-  box-sizing: border-box;
-}
-
-/* bands — distance-from-home zones (header above its chips) */
-.rv-bands { display: flex; flex-direction: column; gap: 11px; }
-.rv-band {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-left: 9px;
-  border-left: 2px solid var(--line);
-}
-.rv-band--off { border-left-color: var(--st-error); }
-.rv-band-head { display: flex; align-items: baseline; gap: 7px; }
-.rv-band-name {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--tx-3);
-}
-.rv-band-count {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--tx-3);
-  opacity: 0.7;
-}
-.rv-band--off .rv-band-name,
-.rv-band--off .rv-band-count { color: var(--st-error); opacity: 1; }
-.rv-band-chips { display: flex; flex-wrap: wrap; gap: 5px; }
-.rv-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 11.5px; color: var(--tx);
-  background: var(--raised); border: 1px solid var(--line);
-  border-radius: 999px; padding: 3px 9px; max-width: 100%;
-}
-.rv-chip--alarm { border-color: var(--st-error); }
-.rv-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.rv-cnt { font-family: var(--font-mono); font-size: 10px; color: var(--tx-3); }
-
-/* Controls — legend on the left, transport on the right. */
-.reachmap-controls {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 9px;
-  padding: 9px 12px;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-}
-.reachmap-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  min-width: 0;
-}
-.reachmap-legitem {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
-  color: var(--tx-2);
-  white-space: nowrap;
-}
-.reachmap-legdot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-
-/* Dedicated full-width play-bar row (below the legend): [play] [scrub grows] [readout]. */
-.reachmap-transport { display: flex; align-items: center; gap: 9px; }
-.reachmap-play {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px; height: 28px;
-  flex-shrink: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--raised);
-  color: var(--tx);
-  cursor: pointer;
-}
-.reachmap-play:hover { background: var(--raised-2); }
-/* Scrub grows to fill the row and is the first thing to shrink when space is tight,
-   so the turn readout stays intact instead of clipping off the right edge. */
-.reachmap-scrub { flex: 1; min-width: 0; accent-color: var(--accent); cursor: pointer; }
-.reachmap-turn {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--tx-3);
-  flex-shrink: 0;
-  white-space: nowrap;
-  text-align: right;
 }
 
 /* ── config inventory overlay (inspect.ts) ──────────────────────────────── */

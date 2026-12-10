@@ -17,7 +17,13 @@ test("livenessTag: dead rows get no tag; external rows are prefixed", () => {
   assert.equal(livenessTag("working", "none"), null);
   assert.equal(livenessTag("working", "eigenform"), "· running");
   assert.equal(livenessTag("waiting", "eigenform"), "· your turn");
-  assert.equal(livenessTag("idle", "external"), "· ext · live");
+  assert.equal(livenessTag("idle", "external"), "· ext · idle");
+});
+
+test("livenessTag: a quiet eigenform session is idle in a tab, detached without one", () => {
+  assert.equal(livenessTag("idle", "eigenform"), "· idle");
+  assert.equal(livenessTag("idle", "eigenform", false), "· detached");
+  assert.equal(livenessTag("waiting", "eigenform", false), "· your turn", "a turn that's yours says so either way");
 });
 
 test("dotTitle: explains both channels, or just provenance when dead", () => {

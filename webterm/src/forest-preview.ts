@@ -7,7 +7,7 @@
  *   - STATIC snapshot: the transcript is rendered once per focus via the shared
  *     drawer renderer in `live: false` mode (no SSE). Re-focusing re-fetches.
  *   - Meta header: cwd (project-tinted) and Launch, then last activity, model and
- *     where the session runs; Pin and the copy buttons on a line of their own. The
+ *     where the session runs; Pin, Rename and the copy buttons on a line of their own. The
  *     turn count is the transcript header's (the rail's ~N counts closed turns only).
  *   - Separate from the docked inspect panel: the dock means "active session",
  *     the float means "browsing, not committed yet".
@@ -27,6 +27,10 @@ export interface ForestPreviewOptions {
   /** Pin or unpin the previewed session. Without it there is no Pin button. */
   onTogglePin?: (row: RosterRow) => void;
   isPinned?: (row: RosterRow) => boolean;
+  /** Rename the previewed session (the rail edits its label in place). */
+  onRename?: (row: RosterRow) => void;
+  /** Notes to self (notes.ts): the preview shows and edits the session's. */
+  notes?: { get(uuid: string): string | null; set(uuid: string, text: string): void };
   /** True when an overstory tab holds this session: Launch then just goes to it. */
   hasTab?: (row: RosterRow) => boolean;
 }
@@ -165,18 +169,66 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
       : "Keep this session at the top of the rail";
     pinBtn.classList.toggle("forest-preview-pin--on", on);
   }
-  // Pin, then the copies as one segmented group: "copy  peer | id | link".
+  const renameBtn = el("button", "forest-preview-copy forest-preview-rename");
+  renameBtn.type = "button";
+  renameBtn.textContent = "Rename";
+  renameBtn.title = "Rename this session (F2)";
+  renameBtn.addEventListener("click", () => {
+    if (currentRow) opts.onRename?.(currentRow);
+  });
+  // Pin and Rename, then the copies as one segmented group: "copy  peer | id | link".
   const copyGroup = el("div", "forest-preview-copygroup");
   const copyLabel = el("span", "forest-preview-copylabel");
   copyLabel.textContent = "copy";
   copyGroup.append(copyLabel, copyName.btn, copyId.btn, copyLink.btn);
   const copies = el("div", "forest-preview-copies");
-  copies.append(pinBtn, copyGroup);
+  copies.append(pinBtn, renameBtn, copyGroup);
 
   head.append(cwdEl, metaEl, copies, launchBtn);
 
+  // The note to self: what has to happen before this session is worth coming back
+  // to. Saved when you leave the box or press Ctrl+Enter; Esc puts it back.
+  const noteBox = el("div", "forest-preview-notebox");
+  const noteHead = el("label", "forest-preview-notehead");
+  noteHead.textContent = "note to self";
+  const noteEl = document.createElement("textarea");
+  noteEl.className = "forest-preview-note";
+  noteEl.rows = 2;
+  noteEl.spellcheck = true;
+  noteEl.placeholder = "What has to happen before you come back to this?";
+  noteHead.htmlFor = noteEl.id = "forest-preview-note";
+  noteBox.append(noteHead, noteEl);
+  const noteUuid = () => currentRow?.uuid ?? null;
+  const saveNote = () => {
+    const uuid = noteUuid();
+    if (uuid) opts.notes?.set(uuid, noteEl.value);
+  };
+  noteEl.addEventListener("blur", saveNote);
+  noteEl.addEventListener("keydown", (e) => {
+    // Keep keys here off the rail's keyboard nav (Enter launches, arrows move).
+    e.stopPropagation();
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveNote();
+      noteEl.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      renderNote(true);
+      noteEl.blur();
+    }
+  });
+  function renderNote(force = false) {
+    const uuid = noteUuid();
+    noteBox.hidden = !opts.notes || !uuid;
+    // Don't yank text from under the cursor: a note being typed wins until it's saved.
+    if (!force && document.activeElement === noteEl) return;
+    const text = uuid ? (opts.notes?.get(uuid) ?? "") : "";
+    if (noteEl.value !== text) noteEl.value = text;
+    noteBox.classList.toggle("forest-preview-notebox--set", !!text);
+  }
+
   const bodyHost = el("div", "forest-preview-body");
-  float.append(head, bodyHost);
+  float.append(head, noteBox, bodyHost);
   document.body.append(float);
 
   let drawer: DrawerHandle | null = null;
@@ -213,9 +265,13 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     copyId.reset();
     copyLink.reset();
     renderPin();
+    renameBtn.hidden = !opts.onRename || !(row.uuid ?? row.ptyId);
+    renderNote(true);
   }
 
   function show(row: RosterRow, anchor: HTMLElement) {
+    // Moving to another row while typing: the note goes to the row it was typed on.
+    if (document.activeElement === noteEl && currentRow?.uuid !== row.uuid) saveNote();
     currentRow = row;
     open = true;
     renderMeta(row);
@@ -247,6 +303,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
   }
 
   function hide() {
+    if (document.activeElement === noteEl) saveNote();
     open = false;
     currentRow = null;
     clearDrawer();
@@ -292,6 +349,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     refresh() {
       renderPin();
       renderPlace();
+      renderNote();
     },
     destroy() {
       copyName.stop();

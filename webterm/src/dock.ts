@@ -1,8 +1,7 @@
 // The inspect dock — a GLOBAL panel (one toggle, top-right) that follows the
 // active tab. Right-docked and pushing the terminal narrower (not a floating
 // overlay): the session graph on top, split by a draggable divider from the
-// reach map (folded to its header by default) and the transcript, with the
-// global events pane at the foot. Reach + transcript follow the active tab's
+// transcript, with the global events pane at the foot. The transcript follows the active tab's
 // session uuid; a tab with no uuid yet shows a placeholder instead. The graph
 // is global and marks the active tab's session.
 // Open state and the graph height persist across reloads; the width is the side
@@ -11,8 +10,6 @@
 import { el, makeDragHandle } from "./dom.ts";
 import { mountDrawer } from "./drawer.ts";
 import type { DrawerHandle } from "./drawer.ts";
-import { mountReachMap } from "./reachmap.ts";
-import type { ReachHandle } from "./reachmap.ts";
 import { mountEvents } from "./events.ts";
 import type { EventsHandle } from "./events.ts";
 import { mountSessionGraph } from "./sessiongraph.ts";
@@ -57,19 +54,16 @@ export function mountDock(
   const graphRegion = el("div", "graph-region");
   const dockVsplit = el("div", "dock-vsplit");
   dockVsplit.title = "drag to resize the session graph / transcript split";
-  const reachRegion = el("div", "reach-region");
   const transcriptRegion = el("div", "transcript-region");
-  // Events pane: a collapsible accordion at the dock's foot. Unlike the reach map
-  // + transcript (which are uuid-bound), it's global, so it has no vertical split —
+  // Events pane: a collapsible accordion at the dock's foot. Unlike the transcript
+  // (which is uuid-bound), it's global, so it has no vertical split —
   // it self-collapses to just its header when folded.
   const eventsRegion = el("div", "events-region");
-  drawerDock.append(graphRegion, dockVsplit, reachRegion, transcriptRegion, eventsRegion);
+  drawerDock.append(graphRegion, dockVsplit, transcriptRegion, eventsRegion);
 
   let drawerOpen = localStorage.getItem(LS_DRAWER) === "1";
   /** Mounted transcript drawer (uuid-bound), or null. */
   let drawerCurrent: { uuid: string; handle: DrawerHandle } | null = null;
-  /** Mounted reach map (uuid-bound), or null. */
-  let reachCurrent: { uuid: string; handle: ReachHandle } | null = null;
   /** Mounted events pane (global — not uuid-bound), or null. Lives while the dock
    *  is open, independent of the active tab. */
   let eventsCurrent: EventsHandle | null = null;
@@ -95,8 +89,6 @@ export function mountDock(
     drawerDock.style.display = open ? "flex" : "none";
 
     if (!open) {
-      reachCurrent?.handle.close();
-      reachCurrent = null;
       drawerCurrent?.handle.close();
       drawerCurrent = null;
       eventsCurrent?.close();
@@ -108,7 +100,7 @@ export function mountDock(
     }
 
     // The events pane is global (not uuid-bound) — mount it once while the dock is
-    // open, before the per-uuid reach/transcript wiring below.
+    // open, before the per-uuid transcript wiring below.
     if (!eventsCurrent) eventsCurrent = mountEvents(eventsRegion);
     if (!graphCurrent) graphCurrent = mountSessionGraph(graphRegion, { statusOf: deps.statusOf });
 
@@ -119,19 +111,6 @@ export function mountDock(
       if (dockPlaceholder) {
         dockPlaceholder.remove();
         dockPlaceholder = null;
-      }
-      reachRegion.style.display = "";
-
-      if (reachCurrent?.uuid !== uuid) {
-        reachCurrent?.handle.close();
-        // No onClose → the reach map renders without a close button and won't
-        // grab Esc; it lives in the dock for as long as the dock is open.
-        reachCurrent = {
-          uuid,
-          handle: mountReachMap(reachRegion, uuid, {
-            root: active?.cwd ?? undefined,
-          }),
-        };
       }
       if (drawerCurrent?.uuid !== uuid) {
         drawerCurrent?.handle.close();
@@ -145,11 +124,8 @@ export function mountDock(
       }
     } else {
       // No transcript yet — collapse the split to a single placeholder.
-      reachCurrent?.handle.close();
-      reachCurrent = null;
       drawerCurrent?.handle.close();
       drawerCurrent = null;
-      reachRegion.style.display = "none";
       // Rebuilt (not reused) each time: the message depends on the active tab's
       // kind, which can change between calls (switching from a claude tab whose
       // uuid hasn't resolved yet to a plain terminal tab, or vice versa).

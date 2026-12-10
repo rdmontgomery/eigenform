@@ -157,13 +157,33 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
   const rows = new Set(tops).size;
   assert.ok(rows >= 2, `tabs sit on ${rows} rows`);
   const offscreen = await page.$$eval(".tab", (ts) => {
-    const strip = ts[0]!.parentElement!.getBoundingClientRect();
+    const strip = document.querySelector(".topbar")!.getBoundingClientRect();
     return ts.filter((t) => {
       const r = t.getBoundingClientRect();
       return r.left < strip.left - 1 || r.right > strip.right + 1;
     }).length;
   });
   assert.equal(offscreen, 0, "no tab is scrolled off sideways");
+  // Rows below the first run the bar's full width: under the buttons on the left
+  // and the controls on the right, not clipped to the first row's span.
+  const span = await page.$$eval(".tab", (ts) => {
+    const rs = ts.map((t) => t.getBoundingClientRect());
+    const top0 = Math.min(...rs.map((r) => r.top));
+    const first = rs.filter((r) => Math.abs(r.top - top0) < 1);
+    const below = rs.filter((r) => r.top > top0 + 1);
+    const controls = document.querySelector(".topbar-controls")!.getBoundingClientRect();
+    return {
+      firstLeft: Math.min(...first.map((r) => r.left)),
+      belowLeft: Math.min(...below.map((r) => r.left)),
+      belowRight: Math.max(...below.map((r) => r.right)),
+      controlsLeft: controls.left,
+      controlsTop: controls.top,
+      top0,
+    };
+  });
+  assert.ok(span.belowLeft < span.firstLeft - 40, `lower rows start under the buttons (${span.belowLeft} vs ${span.firstLeft})`);
+  assert.ok(span.belowRight > span.controlsLeft, `lower rows run under the controls (${span.belowRight} vs ${span.controlsLeft})`);
+  assert.ok(Math.abs(span.controlsTop - span.top0) < 1, "the controls stay on the first row");
   const termAfter = (await page.locator(".term-area").boundingBox())!.height;
   assert.ok(termAfter < termBefore, `the terminal gave the rows room (${termBefore} → ${termAfter})`);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows.png` });
@@ -191,7 +211,7 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
     );
   // Click tabs that are on screen (Playwright would scroll others into view itself).
   const shown = await page.$$eval(".tab", (ts) => {
-    const strip = ts[0]!.parentElement!.getBoundingClientRect();
+    const strip = document.querySelector(".topbar")!.getBoundingClientRect();
     return ts
       .map((t, i) => [i, t.getBoundingClientRect()] as const)
       .filter(([, r]) => r.top >= strip.top - 1 && r.bottom <= strip.bottom + 1)

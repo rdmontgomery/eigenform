@@ -11,6 +11,7 @@ import { adoptPtyOverrides, filterRows, type RosterRow } from "./roster.ts";
 import { splitPinned } from "./pins.ts";
 import { ageGroup, relativeRecency, type AgeGroup } from "./shell-helpers.ts";
 import { dotClasses, dotTitle, inkVar, livenessTag } from "./status.ts";
+import { noteLine } from "./notes.ts";
 
 const LS_OVERRIDES = "eigenform:term:overrides:v1";
 const LS_GROUPS = "eigenform:term:rail-groups:v1";
@@ -56,6 +57,8 @@ export interface RailDeps {
   onTogglePin?: (row: RosterRow) => void;
   /** True when an overstory tab holds the row's session (the preview says so). */
   hasTab?: (row: RosterRow) => boolean;
+  /** Your note to self on a session (notes.ts): shown on its row, edited in the preview. */
+  notes?: { get(uuid: string): string | null; set(uuid: string, text: string): void };
 }
 
 export interface RailHandle {
@@ -72,6 +75,8 @@ export interface RailHandle {
   /** Replace the pinned session uuids (oldest pin first) and re-render. */
   setPins(uuids: readonly string[]): void;
   isPinned(row: RosterRow): boolean;
+  /** Redraw the open preview's changeable parts (its pin, place, note). */
+  refreshPreview(): void;
 }
 
 export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
@@ -188,7 +193,15 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     onFork: (newUuid, text) => deps.onFork(newUuid, text),
     ...(deps.onTogglePin ? { onTogglePin: deps.onTogglePin, isPinned } : {}),
     ...(deps.hasTab ? { hasTab: deps.hasTab } : {}),
+    ...(deps.notes ? { notes: deps.notes } : {}),
+    onRename: (row) => renameRow(row),
   });
+
+  /** Rename a shown row in place (its label turns into the editor). */
+  function renameRow(row: RosterRow) {
+    const labelEl = rowEls.get(row.key)?.querySelector<HTMLElement>(".rail-row-label");
+    if (labelEl) startRename(latestRows.get(row.key) ?? row, labelEl);
+  }
 
   /** Focus a row: mark it selected and float its preview. */
   function selectRow(row: RosterRow) {
@@ -221,7 +234,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   }
 
   // Keyboard nav for the forest: ↑/↓ move selection (driving the preview),
-  // Enter launches, Esc dismisses. Ignored while a rename input has focus so
+  // Enter launches, F2 renames, Esc dismisses. Ignored while a rename input has focus so
   // typing is never hijacked. The search box is a sibling of railScroll, so its
   // own typing is unaffected; ArrowDown from search jumps into the list.
   railScroll.addEventListener("keydown", (e) => {
@@ -238,6 +251,12 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
         e.preventDefault();
         deps.onLaunch(row);
         preview.hide();
+      }
+    } else if (e.key === "F2") {
+      const row = visibleRows.find((r) => r.key === selectedKey);
+      if (row) {
+        e.preventDefault();
+        renameRow(row);
       }
     } else if (e.key === " ") {
       // What Space did when rows were <button>s: select the focused row.
@@ -376,6 +395,8 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   }
 
   /** The row's element: the one it had while what it shows is unchanged. */
+  const noteOf = (row: RosterRow) => (row.uuid ? (deps.notes?.get(row.uuid) ?? null) : null);
+
   function railRow(row: RosterRow, now: number): HTMLElement {
     const sig = JSON.stringify([
       row.label,
@@ -391,6 +412,8 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       relativeRecency(row.recency, now),
       isPinned(row),
       !!row.uuid,
+      deps.hasTab?.(row) ?? true,
+      noteOf(row),
     ]);
     return rowCache.get(row.key, sig, () => renderRailRow(row, now));
   }
@@ -434,24 +457,39 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       engine.title = "OpenAI Codex CLI thread — opens with `codex resume`";
       meta.append(engine);
     }
-    if (row.peer) {
+    // A note to self takes the place of the peer name and count: it's what you need
+    // when you come back, and why you might not yet.
+    const note = noteOf(row);
+    if (note) {
+      item.classList.add("rail-row--noted");
+      const n = el("span", "rail-row-note");
+      n.append(icon("note", 10));
+      const text = el("span", "rail-row-note-text");
+      text.textContent = noteLine(note);
+      n.append(text);
+      n.title = `Note to self:\n${note}`;
+      meta.append(n);
+    } else if (row.peer) {
       const peer = el("span", "rail-row-peer");
       peer.textContent = row.peer;
       peer.title = "The name other Claude sessions use to message this one";
       meta.append(peer);
     }
-    if (row.msgCount !== undefined) {
+    if (!note && row.msgCount !== undefined) {
       const count = el("span", "rail-row-count");
       count.textContent = `~${row.msgCount}`;
       meta.append(count);
     }
-    const tag = livenessTag(row.activity, row.liveness);
+    const tag = livenessTag(row.activity, row.liveness, deps.hasTab?.(row) ?? true);
     if (tag) {
       const live = el("span", "rail-row-live");
       if (row.liveness === "external") live.classList.add("rail-row-live--external");
       if (row.activity !== "idle") live.classList.add(`rail-row-live--${row.activity}`);
       live.textContent = tag;
-      live.title = dotTitle(row.activity, row.liveness);
+      live.title =
+        tag === "· detached"
+          ? "Running in eigenform with no tab open: double-click attaches one"
+          : dotTitle(row.activity, row.liveness);
       meta.append(live);
     }
     body.append(labelEl, meta);
@@ -464,7 +502,9 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     if (isPinned(row)) item.classList.add("rail-row--pinned");
 
     // Single click / focus → select + preview (no launch). Launch is a separate
-    // commit: double-click, Enter, or the float's Launch button.
+    // commit: double-click (the label included), Enter, or the float's Launch button.
+    // Rename lives in the preview (and F2), not on a double-click: reopening is
+    // what a double-click on a session is for.
     const key = row.key;
     const current = () => latestRows.get(key) ?? row;
     item.addEventListener("click", () => selectRow(current()));
@@ -472,12 +512,6 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       e.preventDefault();
       deps.onLaunch(current());
       preview.hide();
-    });
-
-    // Double-click label → inline rename → localStorage override.
-    labelEl.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      startRename(current(), labelEl);
     });
 
     return item;
@@ -540,5 +574,6 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       preview.refresh();
     },
     isPinned,
+    refreshPreview: () => preview.refresh(),
   };
 }
