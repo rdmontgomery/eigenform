@@ -116,6 +116,10 @@ const LS_KEY = "eigenform:term:tabs:v1";
 const LS_RAIL = "eigenform:term:rail:v1";
 const LS_RAIL_SPLITS = "eigenform:term:rail-splits:v1";
 const LS_TAB_ROWS = "eigenform:term:tab-rows:v1";
+/** Rows the wrapped overstory shows once it needs more than ROWS_AUTO: a count, or "all". */
+const LS_TAB_ROWS_CAP = "eigenform:term:tab-rows-cap:v1";
+/** Up to this many rows the wrapped bar just fits its tabs; past it, its drag handle decides. */
+const ROWS_AUTO = 4;
 
 
 // ---------------------------------------------------------------------------
@@ -436,10 +440,59 @@ export function mountShell(appEl: HTMLElement): void {
   function applyTabRows() {
     topbar.classList.toggle("topbar--rows", tabRows);
     sortBtn.classList.toggle("icon-btn--active", tabRows);
+    fitTabRows();
   }
+  // Past ROWS_AUTO rows the bar stops growing on its own; the handle on its bottom edge
+  // sets how many rows show, in whole rows, and the rest scroll (no visible bar). Dragged
+  // to the last row, it stores "all" and keeps fitting as tabs come and go.
+  const rowsHandle = el("div", "topbar-rows-handle");
+  rowsHandle.title = "drag to show more or fewer rows of tabs · double-click to toggle all / 4";
+  let rowsCap: number | "all" = ((): number | "all" => {
+    const v = localStorage.getItem(LS_TAB_ROWS_CAP);
+    if (v === "all") return "all";
+    const n = Number(v);
+    return v !== null && Number.isInteger(n) && n >= 2 ? n : ROWS_AUTO;
+  })();
+  const rowH = () => parseFloat(getComputedStyle(topbar).getPropertyValue("--tab-row-h")) || 36;
+  /** Rows the tabs need at the bar's current width. */
+  const neededRows = () => Math.max(1, Math.ceil((topbar.scrollHeight - 0.5) / rowH()));
+  function fitTabRows() {
+    const tall = tabRows && neededRows() > ROWS_AUTO;
+    topbar.classList.toggle("topbar--tall", tall);
+    if (!tall || rowsCap === "all") topbar.style.removeProperty("--tab-rows-cap");
+    else topbar.style.setProperty("--tab-rows-cap", String(rowsCap));
+  }
+  const saveRowsCap = () => localStorage.setItem(LS_TAB_ROWS_CAP, String(rowsCap));
+  makeDragHandle(
+    rowsHandle,
+    "topbar-rows-handle--dragging",
+    "row-resize",
+    (e) => {
+      const need = neededRows();
+      const want = Math.round((e.clientY - topbar.getBoundingClientRect().top) / rowH());
+      rowsCap = want >= need ? "all" : Math.max(2, want);
+      fitTabRows();
+    },
+    () => {
+      saveRowsCap();
+      topbar.querySelector(".tab--active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    },
+  );
+  rowsHandle.addEventListener("dblclick", () => {
+    rowsCap = rowsCap === "all" ? ROWS_AUTO : "all";
+    fitTabRows();
+    saveRowsCap();
+    topbar.querySelector(".tab--active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
   applyTabRows();
   let topbarH = 0;
+  let topbarW = 0;
   new ResizeObserver(() => {
+    // A new width rewraps the rows; a new height re-fits the terminal.
+    if (topbar.offsetWidth !== topbarW) {
+      topbarW = topbar.offsetWidth;
+      fitTabRows();
+    }
     const h = topbar.offsetHeight;
     if (h === topbarH) return;
     topbarH = h;
@@ -515,7 +568,7 @@ export function mountShell(appEl: HTMLElement): void {
   termHost.append(termStack, side.resizer, side.el);
   termArea.append(termHeader, termHost, tabCanvas.el);
 
-  main.append(topbar, termArea);
+  main.append(topbar, rowsHandle, termArea);
   const resizer = el("div", "rail-resizer");
   resizer.title = "drag to resize the rail · drag far left to hide";
   appEl.append(rail, resizer, main);
@@ -1143,6 +1196,7 @@ export function mountShell(appEl: HTMLElement): void {
       v.tab.remove();
     }
     syncChildren(overstory, [...tabs.map((t) => updateTabView(t, tabViews.get(t) ?? makeTabView(t))), plusBtn]);
+    fitTabRows();
     tabCanvas.refresh();
   }
 

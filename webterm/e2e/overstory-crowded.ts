@@ -164,8 +164,12 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
     }).length;
   });
   assert.equal(offscreen, 0, "no tab is scrolled off sideways");
-  const scrolls = await page.$eval(".topbar", (b) => b.scrollHeight > b.clientHeight + 1);
-  assert.equal(scrolls, false, "the bar grows to fit every row instead of scrolling");
+  // Thirty tabs need more than four rows: the bar stops at four, and its handle shows.
+  const barRows = () => page.$eval(".topbar", (b) => Math.round((b.clientHeight) / 36));
+  assert.equal(await barRows(), 4, "the bar grows on its own up to four rows");
+  assert.ok(await page.isVisible(".topbar-rows-handle"), "past four rows the bar gets a handle");
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows-4.png`, clip: { x: 300, y: 0, width: 980, height: 200 } });
+  if (process.env.SHOT) { await page.$eval(".topbar", (b) => (b.scrollTop = 72)); await page.screenshot({ path: `${process.env.SHOT}/overstory-rows-mid.png`, clip: { x: 300, y: 0, width: 980, height: 200 } }); }
   // Rows below the first run the bar's full width: under the buttons on the left
   // and the controls on the right, not clipped to the first row's span.
   const span = await page.$$eval(".tab", (ts) => {
@@ -180,12 +184,12 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
       belowRight: Math.max(...below.map((r) => r.right)),
       controlsLeft: controls.left,
       controlsTop: controls.top,
-      top0,
+      barTop: document.querySelector(".topbar")!.getBoundingClientRect().top,
     };
   });
   assert.ok(span.belowLeft < span.firstLeft - 40, `lower rows start under the buttons (${span.belowLeft} vs ${span.firstLeft})`);
   assert.ok(span.belowRight > span.controlsLeft, `lower rows run under the controls (${span.belowRight} vs ${span.controlsLeft})`);
-  assert.ok(Math.abs(span.controlsTop - span.top0) < 1, "the controls stay on the first row");
+  assert.ok(Math.abs(span.controlsTop - span.barTop) < 1, "the controls stay on the first row");
   const termAfter = (await page.locator(".term-area").boundingBox())!.height;
   assert.ok(termAfter < termBefore, `the terminal gave the rows room (${termBefore} → ${termAfter})`);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows.png` });
@@ -217,6 +221,8 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
     return ts
       .map((t, i) => [i, t.getBoundingClientRect()] as const)
       .filter(([, r]) => r.top >= strip.top - 1 && r.bottom <= strip.bottom + 1)
+      // not under the first row's pinned buttons and controls
+      .filter(([i, r]) => ts[i]!.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)))
       .map(([i]) => i);
   });
   assert.ok(shown.length >= 6, `tabs on screen: ${shown.length}`);
@@ -230,6 +236,33 @@ test("Wrap into rows stacks the tabs in rows, every one on screen, and the termi
   // The roster poll re-renders the strip every few seconds: the scroll stays put.
   await page.waitForTimeout(3500);
   assert.deepEqual(await rects(), before, "a re-render moved the tabs");
+
+  // Scrolled down, the first row's buttons and controls stay where they were.
+  const controlsAt = () => page.$eval(".topbar-controls", (c) => Math.round(c.getBoundingClientRect().top));
+  const controlsTop = await controlsAt();
+  await page.$eval(".topbar", (b) => (b.scrollTop = b.scrollHeight));
+  assert.equal(await controlsAt(), controlsTop, "the controls scrolled away with the rows");
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows-scrolled.png` });
+
+  // Drag the handle: whole rows at a time; to the bottom shows every row, no scrolling.
+  const drag = async (dy: number) => {
+    const h = (await page.locator(".topbar-rows-handle").boundingBox())!;
+    await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2 + dy, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(-36 * 2 + 4);
+  assert.equal(await barRows(), 2, "dragged up two rows");
+  await drag(600);
+  const fits = await page.$eval(".topbar", (b) => b.scrollHeight <= b.clientHeight + 1);
+  assert.ok(fits, "dragged past the last row, the bar fits every row");
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/overstory-rows-all.png` });
+  await page.dblclick(".topbar-rows-handle");
+  assert.equal(await barRows(), 4, "double-click goes back to four rows");
+  await page.dblclick(".topbar-rows-handle");
+  assert.ok(await page.$eval(".topbar", (b) => b.scrollHeight <= b.clientHeight + 1), "and again shows them all");
+  await drag(-36 * 3 + 4);
 
   await page.reload();
   await page.waitForSelector(".topbar--rows .tab");
