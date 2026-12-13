@@ -1238,22 +1238,61 @@ a.rail-feed-title:hover { text-decoration: underline; }
 .topbar-canvas-btn { flex-shrink: 0; margin-left: 2px; }
 
 /* Tabs wrapped into rows (sort menu → Wrap into rows): the bar grows a row at a time
-   once the tabs no longer fit, up to four rows before the rows scroll. The buttons
+   once the tabs no longer fit, up to four rows. Past four, the handle under the bar
+   (shell.ts, fitTabRows) sets --tab-rows-cap in whole rows, or leaves it unset to fit
+   them all; rows past the cap scroll with the wheel, no scrollbar. The buttons
    around the strip stay on the first row; the rows below run the bar's full width.
    That's text flowing round floats: the bar turns block, the buttons float left and
    the controls right (they come before the strip in the DOM for this; in a single row
    `order` puts them back at the end), the strip's own box dissolves, and the tabs are
-   inline boxes in the bar's lines. The bar is the scroller then. */
+   inline boxes in the bar's lines, and the bar is the scroller. */
 .topbar > .topbar-controls { order: 1; }
 .topbar--rows {
   --tab-row-h: 36px;
-  display: block;
+  display: flow-root;
   height: auto;
   min-height: var(--topbar-h);
-  max-height: calc(var(--tab-row-h) * 4 + 1px);
+  max-height: calc(var(--tab-row-h) * var(--tab-rows-cap, 999) + 1px);
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  scroll-snap-type: y mandatory;   /* the wheel stops on whole rows */
+}
+.topbar--rows::-webkit-scrollbar { display: none; }
+.topbar--rows .tab,
+.topbar--rows .tab-new { scroll-snap-align: start; }
+/* Scrolled rows slide under the first row's buttons and controls, which stay put. The
+   spread shadow fills the margins round the 28px buttons, so no tab shows through. */
+.topbar--rows > .topbar-rail-btn,
+.topbar--rows > .tab-search,
+.topbar--rows > .icon-btn,
+.topbar--rows > .topbar-controls {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+/* A button's own hover / active wash, laid over that backing. */
+.topbar--rows > .icon-btn {
+  box-shadow: 0 0 0 4px var(--surface);
+  background: linear-gradient(var(--btn-wash, transparent), var(--btn-wash, transparent)) var(--surface);
+}
+.topbar--rows > .icon-btn:hover { --btn-wash: var(--raised-2); }
+.topbar--rows > .icon-btn--active { --btn-wash: var(--accent-wash); }
+.topbar-rows-handle {
+  display: none;
+  flex: 0 0 5px;
+  margin: -3px 0 -2px;
+  position: relative;
+  z-index: 5;
+  cursor: row-resize;
+  background: transparent;
+  transition: background 0.14s;
+}
+.topbar--rows.topbar--tall + .topbar-rows-handle { display: block; }
+.topbar-rows-handle:hover,
+.topbar-rows-handle--dragging {
+  background: color-mix(in oklch, var(--accent) 30%, transparent);
 }
 .topbar--rows > .topbar-rail-btn,
 .topbar--rows > .tab-search,
