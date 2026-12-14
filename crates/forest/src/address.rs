@@ -13,9 +13,9 @@ use std::path::Path;
 /// Longest slug kept from the directory name, so a long worktree name still leaves the
 /// uuid part readable in a rail row.
 const SLUG_MAX: usize = 32;
-/// Hex digits of the uuid in an address: enough that two sessions in one directory
-/// don't collide, short enough to type.
-const UUID_DIGITS: usize = 4;
+/// Hex digits of the uuid in an address. 24 bits: two sessions in one directory
+/// collide with about a 1% chance only after some 600 have run there.
+const UUID_DIGITS: usize = 6;
 
 /// The address eigenform gives a session it launches: `<dir slug>-<uuid prefix>`, a pure
 /// function of where it runs and its id, so a relaunch recomputes the same one.
@@ -92,10 +92,10 @@ mod tests {
 
     #[test]
     fn address_is_the_dir_slug_and_the_uuid_prefix() {
-        assert_eq!(peer_address(Path::new("/w/app"), ID), "app-6267");
+        assert_eq!(peer_address(Path::new("/w/app"), ID), "app-6267b7");
         assert_eq!(
             peer_address(Path::new("/w/feat-ABC-12 Experiment_runner"), ID),
-            "feat-abc-12-experiment-runner-6267"
+            "feat-abc-12-experiment-runner-6267b7"
         );
     }
 
@@ -105,10 +105,10 @@ mod tests {
             Path::new("/w/a-very-long-worktree-name-that-keeps-going-on"),
             ID,
         );
-        assert_eq!(long, "a-very-long-worktree-name-that-k-6267");
-        assert_eq!(peer_address(Path::new("/"), ID), "session-6267");
-        assert_eq!(peer_address(Path::new("/w/__"), ID), "session-6267");
-        assert_eq!(peer_address(Path::new("/w/app-"), ID), "app-6267");
+        assert_eq!(long, "a-very-long-worktree-name-that-k-6267b7");
+        assert_eq!(peer_address(Path::new("/"), ID), "session-6267b7");
+        assert_eq!(peer_address(Path::new("/w/__"), ID), "session-6267b7");
+        assert_eq!(peer_address(Path::new("/w/app-"), ID), "app-6267b7");
     }
 
     #[test]
@@ -127,7 +127,7 @@ mod tests {
         let path = dir.path().join(format!("{ID}.jsonl"));
         let mut f = fs::File::create(&path).unwrap();
         writeln!(f, r#"{{"type":"ai-title","aiTitle":"Single word reply"}}"#).unwrap();
-        writeln!(f, r#"{{"type":"custom-title","customTitle":"app-6267"}}"#).unwrap();
+        writeln!(f, r#"{{"type":"custom-title","customTitle":"app-6267b7"}}"#).unwrap();
         writeln!(
             f,
             r#"{{"type":"user","message":{{"content":"mentions \"custom-title\" in text"}}}}"#
@@ -154,8 +154,8 @@ mod tests {
         assert_eq!(pinned_name(&path), None);
         assert_eq!(
             launch_name(Path::new("/w/app"), ID, Some(&path)),
-            "app-6267"
+            "app-6267b7"
         );
-        assert_eq!(launch_name(Path::new("/w/app"), ID, None), "app-6267");
+        assert_eq!(launch_name(Path::new("/w/app"), ID, None), "app-6267b7");
     }
 }

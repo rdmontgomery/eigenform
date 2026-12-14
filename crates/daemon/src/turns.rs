@@ -393,12 +393,7 @@ pub(crate) async fn turn_hook_route(
     axum::Json(event): axum::Json<serde_json::Value>,
 ) -> Response {
     state.turns.record(&token, &event);
-    if matches!(
-        event.get("hook_event_name").and_then(|v| v.as_str()),
-        Some("UserPromptSubmit" | "Stop")
-    ) {
-        crate::titles::on_turn(&state, &event);
-    }
+    crate::titles::on_turn(&state, &event);
     if matches!(
         event.get("hook_event_name").and_then(|v| v.as_str()),
         Some("Stop" | "StopFailure")

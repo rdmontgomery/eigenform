@@ -1389,7 +1389,7 @@ mod tests {
         );
         assert_eq!(resumed.program, "claude");
         // Never named before, so it resumes under its address, not its AI title.
-        assert_eq!(resumed.args, ["--resume", uuid, "--name", "proj-abcd"]);
+        assert_eq!(resumed.args, ["--resume", uuid, "--name", "proj-abcdef"]);
         // Resume keeps the id (spike 13), so the pty is bound to it at spawn.
         assert_eq!(resumed.resumes.as_deref(), Some(uuid));
         assert_eq!(
@@ -1433,7 +1433,7 @@ mod tests {
                 "--session-id".to_string(),
                 born.clone(),
                 "--name".to_string(),
-                format!("fresh-{}", &born[..4]),
+                format!("fresh-{}", &born[..6]),
             ]
         );
         assert_eq!(

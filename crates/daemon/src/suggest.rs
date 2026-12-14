@@ -299,6 +299,11 @@ pub fn recent_prompts_in(jsonl: &str, n: usize) -> Vec<String> {
 }
 
 fn recent_prompts(path: &Path) -> Vec<String> {
+    last_prompts(path, PROMPTS_PER_TAB)
+}
+
+/// The last `n` prompts a person typed in a transcript, oldest first, from its tail.
+pub(crate) fn last_prompts(path: &Path, n: usize) -> Vec<String> {
     const TAIL: u64 = 256 * 1024;
     let Ok(mut f) = std::fs::File::open(path) else {
         return Vec::new();
@@ -311,7 +316,7 @@ fn recent_prompts(path: &Path) -> Vec<String> {
     if f.read_to_end(&mut buf).is_err() {
         return Vec::new();
     }
-    recent_prompts_in(&String::from_utf8_lossy(&buf), PROMPTS_PER_TAB)
+    recent_prompts_in(&String::from_utf8_lossy(&buf), n)
 }
 
 /// Run the grouper. Blocking.

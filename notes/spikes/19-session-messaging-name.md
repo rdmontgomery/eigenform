@@ -35,7 +35,8 @@ from `~/.claude/sessions/<pid>.json`.
 6. **Pinning at birth.** `claude --session-id <new uuid> --name app-4544 '<prompt>'`;
    polled the name through the first turn; counted title rows.
 7. **End to end through eigenform** (this branch, a second daemon on port 4399 with a
-   scratch `HOME` symlinking only `.claude` and `.claude.json`): `peers.py new`, waited
+   scratch `HOME` symlinking only `.claude` and `.claude.json`; run while addresses
+   used four hex digits, before the switch to six): `peers.py new`, waited
    for idle, sent, `peers.py stop --force`, reopened through `ws://…/pty?session=<uuid>`
    (the sessions panel's route), sent again, `peers.py ls`, `GET /api/forest`.
 
@@ -70,15 +71,16 @@ from `~/.claude/sessions/<pid>.json`.
 ## Implications
 
 - The uuid can't be the address, so the name has to be made to stay put. eigenform
-  launches every claude with `--session-id <uuid> --name <dir>-<uuid[:4]>` and resumes
+  launches every claude with `--session-id <uuid> --name <dir>-<uuid[:6]>` and resumes
   with `--name <custom-title, else that same address>` (`crates/forest/src/address.rs`).
   The address is a function of the uuid, so any relaunch recomputes it.
 - A `/rename` writes a `custom-title` too, so a resume keeps the user's choice.
-- A session named at birth gets no AI title from Claude Code (step 6), so on its turn
-  hooks the daemon asks Haiku for one from the first prompt and keeps it under
-  `<state_dir>/titles/` (`crates/daemon/src/titles.rs`); the forest prefers Claude Code's
-  `ai-title`, then that, then the last prompt. A session that had an `ai-title` before it
-  was pinned keeps it: the row is carried forward (step 5).
+- A session named at birth gets no AI title from Claude Code (step 6), and Claude Code
+  never retitles one (each transcript checked carries a single `aiTitle`). So the daemon
+  titles the sessions it names from the first prompt, and every 10 prompts and after a
+  compaction asks Haiku whether the title still fits (`crates/daemon/src/titles.rs`).
+  The forest prefers that title, then the `ai-title`, then the last prompt. A session
+  that had an `ai-title` before it was pinned keeps it (step 5) until a check replaces it.
 - Sessions started outside eigenform still get Claude Code's own name, which can change.
 - If a later claude stops writing `custom-title` for `--name`, or starts accepting a uuid
   as `to`, this spike and `address.rs` are what to revisit.
