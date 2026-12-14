@@ -234,8 +234,9 @@ fn spawn_registered(
     if let Some((projects, dir_name)) = command.watch.clone() {
         let weak = Arc::downgrade(&live);
         let events = Arc::clone(&state.events);
+        let born_as = command.born_as.clone();
         std::thread::spawn(move || {
-            if let Some(uuid) = watch_new_session(projects, dir_name, weak.clone()) {
+            if let Some(uuid) = watch_new_session(projects, dir_name, born_as, weak.clone()) {
                 if let Some(live) = weak.upgrade() {
                     live.set_uuid(uuid.clone());
                     events.record(
@@ -572,7 +573,8 @@ async fn close_with_reason(
 /// `GET /api/pty` — the live-pty roster. Sweeps (via `host.list()`) then serializes one
 /// row per registered pty. `id` is a string (JS Number can't hold a u64 exactly);
 /// timestamps are ISO-8601 (matching `/api/forest`'s recency). `state` is the
-/// classifier's `"working" | "waiting" | "idle" | "exited"` (Task 1.9).
+/// classifier's `"working" | "waiting" | "idle" | "exited"` (Task 1.9). `name` is the
+/// address other sessions message it by, null until its claim lands.
 pub(crate) async fn pty_list_route(State(state): State<AppState>) -> Response {
     use chrono::{DateTime, Utc};
     // Backfill uuids from claude's pid authority (`sessions/<pid>.json`) before listing,
@@ -582,6 +584,17 @@ pub(crate) async fn pty_list_route(State(state): State<AppState>) -> Response {
         state.host.reconcile(sessions_dir);
     }
     crate::graph::settle_lineage(&state);
+    // The live claim, not the name the pty was launched with: `/rename` changes it.
+    let names: std::collections::HashMap<String, String> = state
+        .config
+        .sessions_dir
+        .as_deref()
+        .map(eigenform_forest::read_claims)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.health == eigenform_forest::ClaimHealth::Alive)
+        .filter_map(|c| Some((c.session_id, c.name?)))
+        .collect();
     let rows: Vec<serde_json::Value> = state
         .host
         .list()
@@ -608,6 +621,7 @@ pub(crate) async fn pty_list_route(State(state): State<AppState>) -> Response {
             serde_json::json!({
                 "id": live.id.to_string(),
                 "cwd": live.cwd.as_ref().map(|c| c.display().to_string()),
+                "name": uuid.as_deref().and_then(|u| names.get(u)),
                 "uuid": uuid,
                 "state": pty_state,
                 "spawnedAt": to_iso(live.spawned_at),
@@ -694,12 +708,22 @@ fn pty_command(cfg: &Config, query: &PtyQuery) -> PtyCommand {
         // spawn cwd and the JSONL-watch project name must reflect the real directory.
         let expanded = expand_tilde(cwd);
         let escaped = escaped_cwd(&expanded.to_string_lossy());
+        // eigenform picks the id, so the session's address is fixed before it starts
+        // and its first turn can't swap it for an AI title (spike 19).
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let name = eigenform_forest::peer_address(&expanded, &uuid);
         return PtyCommand {
             program: "claude".to_string(),
-            args: vec![],
+            args: vec![
+                "--session-id".to_string(),
+                uuid.clone(),
+                "--name".to_string(),
+                name,
+            ],
             cwd: Some(expanded),
             watch: Some((projects.clone(), escaped)),
             resumes: None,
+            born_as: Some(uuid),
         };
     }
     if let Some(cwd) = &query.term {
@@ -709,16 +733,26 @@ fn pty_command(cfg: &Config, query: &PtyQuery) -> PtyCommand {
             cwd: Some(expand_tilde(cwd)),
             watch: None,
             resumes: None,
+            born_as: None,
         };
     }
     if let (Some(uuid), Some(dir)) = (&query.session, &cfg.projects_dir) {
         if let Ok(stub) = eigenform_forest::resolve_stub(dir, uuid) {
+            // Without a name, a resume comes back under the session's AI title, and
+            // peers holding its old address can no longer reach it (spike 19).
+            let name = eigenform_forest::launch_name(&stub.cwd, &stub.uuid, Some(&stub.path));
             return PtyCommand {
                 program: "claude".to_string(),
-                args: vec!["--resume".to_string(), stub.uuid.clone()],
+                args: vec![
+                    "--resume".to_string(),
+                    stub.uuid.clone(),
+                    "--name".to_string(),
+                    name,
+                ],
                 cwd: Some(stub.cwd),
                 watch: None,
                 resumes: Some(stub.uuid),
+                born_as: None,
             };
         }
     }
@@ -729,6 +763,7 @@ fn pty_command(cfg: &Config, query: &PtyQuery) -> PtyCommand {
             cwd: Some(thread.cwd),
             watch: None,
             resumes: Some(thread.id),
+            born_as: None,
         };
     }
     PtyCommand {
@@ -737,6 +772,7 @@ fn pty_command(cfg: &Config, query: &PtyQuery) -> PtyCommand {
         cwd: cfg.cwd.clone(),
         watch: None,
         resumes: None,
+        born_as: None,
     }
 }
 
@@ -796,12 +832,14 @@ fn codex_resume_leased(cfg: &Config, query: &PtyQuery) -> Option<u32> {
 }
 
 /// If `path` is a `<uuid>.jsonl` directly under `<projects>/<dir_name>/` and its uuid is
-/// not in `baseline`, return that uuid — the freshly-created session.
+/// not in `baseline`, return that uuid — the freshly-created session. With `expected`,
+/// only that uuid counts.
 fn new_session_uuid(
     path: &Path,
     projects: &Path,
     dir_name: &str,
     baseline: &std::collections::HashSet<String>,
+    expected: Option<&str>,
 ) -> Option<String> {
     if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
         return None;
@@ -810,6 +848,9 @@ fn new_session_uuid(
         return None;
     }
     let uuid = path.file_stem().and_then(|s| s.to_str())?;
+    if expected.is_some_and(|e| e != uuid) {
+        return None;
+    }
     (!baseline.contains(uuid)).then(|| uuid.to_string())
 }
 
@@ -822,6 +863,7 @@ fn new_session_uuid(
 fn watch_new_session(
     projects: PathBuf,
     dir_name: String,
+    expected: Option<String>,
     weak: std::sync::Weak<host::LivePty>,
 ) -> Option<String> {
     let project_dir = projects.join(&dir_name);
@@ -860,7 +902,9 @@ fn watch_new_session(
         match raw_rx.recv_timeout(remaining.min(tick)) {
             Ok(Ok(event)) => {
                 for path in &event.paths {
-                    if let Some(uuid) = new_session_uuid(path, &projects, &dir_name, &baseline) {
+                    if let Some(uuid) =
+                        new_session_uuid(path, &projects, &dir_name, &baseline, expected.as_deref())
+                    {
                         return Some(uuid);
                     }
                 }
@@ -883,6 +927,9 @@ struct PtyCommand {
     /// `codex resume` appends to the same thread), so it's recorded at spawn rather than
     /// waiting on a claim file — `codex` never writes one, and claude's is lazy.
     resumes: Option<String>,
+    /// For a fresh claude: the `--session-id` it was given, so the watcher adopts that
+    /// transcript and not another session's that starts in the same dir meanwhile.
+    born_as: Option<String>,
 }
 
 // The bridge's outbound type now lives in `host` (Task 1.3), where Task 1.4's pump
@@ -1341,7 +1388,8 @@ mod tests {
             },
         );
         assert_eq!(resumed.program, "claude");
-        assert_eq!(resumed.args, vec!["--resume".to_string(), uuid.to_string()]);
+        // Never named before, so it resumes under its address, not its AI title.
+        assert_eq!(resumed.args, ["--resume", uuid, "--name", "proj-abcd"]);
         // Resume keeps the id (spike 13), so the pty is bound to it at spawn.
         assert_eq!(resumed.resumes.as_deref(), Some(uuid));
         assert_eq!(
@@ -1374,7 +1422,20 @@ mod tests {
             },
         );
         assert_eq!(fresh.program, "claude");
-        assert!(fresh.args.is_empty());
+        // eigenform picks the id and the name derived from it, before claude starts.
+        let born = fresh
+            .born_as
+            .clone()
+            .expect("a fresh claude is given its id");
+        assert_eq!(
+            fresh.args,
+            [
+                "--session-id".to_string(),
+                born.clone(),
+                "--name".to_string(),
+                format!("fresh-{}", &born[..4]),
+            ]
+        );
         assert_eq!(
             fresh.cwd.as_deref(),
             Some(std::path::Path::new("/home/me/fresh"))
@@ -1419,6 +1480,35 @@ mod tests {
             both.cwd.as_deref(),
             Some(std::path::Path::new("/home/me/fresh"))
         );
+    }
+
+    #[test]
+    fn a_resume_keeps_the_name_the_session_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdir = dir.path().join("-home-me-proj");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let uuid = "abcdef00-0000-4000-8000-000000000000";
+        let rows = [
+            format!(r#"{{"type":"user","uuid":"u1","cwd":"/home/me/proj","sessionId":"{uuid}"}}"#),
+            r#"{"type":"ai-title","aiTitle":"Retrieval eval"}"#.to_string(),
+            r#"{"type":"custom-title","customTitle":"app-2e"}"#.to_string(),
+        ];
+        std::fs::write(pdir.join(format!("{uuid}.jsonl")), rows.join("\n") + "\n").unwrap();
+        let cfg = Config {
+            projects_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let resumed = pty_command(
+            &cfg,
+            &PtyQuery {
+                attach: None,
+                session: Some(uuid.into()),
+                new: None,
+                term: None,
+                create: 0,
+            },
+        );
+        assert_eq!(resumed.args, ["--resume", uuid, "--name", "app-2e"]);
     }
 
     #[test]
@@ -1548,6 +1638,7 @@ mod tests {
     #[test]
     fn a_prompt_goes_last_after_the_hook_settings_behind_a_double_dash() {
         let mut cmd = PtyCommand {
+            born_as: None,
             program: "claude".into(),
             args: vec!["--settings".into(), "{}".into()],
             cwd: None,
@@ -1558,6 +1649,7 @@ mod tests {
         assert_eq!(cmd.args, ["--settings", "{}", "--", "-p looks like a flag"]);
 
         let mut bare = PtyCommand {
+            born_as: None,
             args: vec![],
             ..cmd.clone()
         };
@@ -1576,16 +1668,29 @@ mod tests {
         // a brand-new jsonl under the matching project dir → its uuid
         let fresh = projects.join(dir_name).join("new-uuid-123.jsonl");
         assert_eq!(
-            new_session_uuid(&fresh, projects, dir_name, &baseline).as_deref(),
+            new_session_uuid(&fresh, projects, dir_name, &baseline, None).as_deref(),
             Some("new-uuid-123")
+        );
+        // ...unless the session was launched with another id: that's a neighbour's.
+        assert_eq!(
+            new_session_uuid(&fresh, projects, dir_name, &baseline, Some("mine")),
+            None
+        );
+        let mine = projects.join(dir_name).join("mine.jsonl");
+        assert_eq!(
+            new_session_uuid(&mine, projects, dir_name, &baseline, Some("mine")).as_deref(),
+            Some("mine")
         );
         // a pre-existing one (in baseline) → ignored
         let old = projects.join(dir_name).join("old1.jsonl");
-        assert_eq!(new_session_uuid(&old, projects, dir_name, &baseline), None);
+        assert_eq!(
+            new_session_uuid(&old, projects, dir_name, &baseline, None),
+            None
+        );
         // a file under a different project → ignored
         let other = projects.join("-other").join("x.jsonl");
         assert_eq!(
-            new_session_uuid(&other, projects, dir_name, &baseline),
+            new_session_uuid(&other, projects, dir_name, &baseline, None),
             None
         );
     }

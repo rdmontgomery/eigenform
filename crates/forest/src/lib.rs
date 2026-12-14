@@ -14,7 +14,9 @@ use std::time::UNIX_EPOCH;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
+pub mod address;
 pub mod digest;
+pub use address::{launch_name, peer_address, pinned_name};
 pub use digest::{cached_digest, session_digest, Digest, Facets, PeerMessage};
 
 /// First tail window read; doubles on escalation up to the whole file.
@@ -35,6 +37,9 @@ pub struct SessionRef {
     pub recency: DateTime<Utc>,
     /// Last `ai-title`, else a snippet of the last `last-prompt`.
     pub title: Option<String>,
+    /// The name it was given with `--name` or `/rename`, if the tail still records it:
+    /// what peers message it by once it runs again.
+    pub name: Option<String>,
 }
 
 /// A cheaply-enumerated session: filename uuid, path, and owning project cwd. No file
@@ -249,6 +254,7 @@ pub fn session_ref(stub: &SessionStub) -> SessionRef {
         cwd: stub.cwd.clone(),
         recency,
         title: tail.title,
+        name: tail.custom_title,
     }
 }
 
@@ -295,8 +301,8 @@ pub struct LiveSession {
     pub headless: bool,
     /// The live process's pid, from its session claim. None for dead sessions.
     pub pid: Option<u32>,
-    /// The name Claude Code gives a live session for messaging its peers
-    /// (`app-dd`), from its session claim.
+    /// The name other sessions message this one by (`app-6267`): a live session's
+    /// claim, else the name it was pinned to, which a resume from eigenform keeps.
     pub peer: Option<String>,
     /// When the prompt cache was last touched, for live sessions only — see [`CacheMark`].
     pub cache: Option<CacheMark>,
@@ -645,7 +651,9 @@ pub fn live_forest_with(
             headless: claim_headless(claim)
                 || session_entrypoint(&r.path).is_some_and(|e| is_headless(&e)),
             pid: claim.map(|c| c.pid),
-            peer: claim.and_then(|c| c.name.clone()),
+            peer: claim
+                .and_then(|c| c.name.clone())
+                .or_else(|| r.name.clone()),
             cache: tail.as_ref().and_then(Tail::cache_mark),
             last_prompt: tail
                 .as_ref()
@@ -696,6 +704,8 @@ fn claim_headless(c: Option<&Claim>) -> bool {
 struct Tail {
     last_timestamp: Option<String>,
     title: Option<String>,
+    /// Last `custom-title`: the name set with `--name` or `/rename`.
+    custom_title: Option<String>,
     /// Did the last turn close? Ready iff the last `turn_duration` row follows the last
     /// `user` row (a turn completed after the latest prompt). A trailing user prompt with
     /// no close means a turn is in flight (working). No user row in the window → assume
@@ -714,6 +724,7 @@ impl Tail {
         Tail {
             last_timestamp: None,
             title: None,
+            custom_title: None,
             complete: true,
             last_assistant: None,
             cache_ttl: None,
@@ -780,6 +791,7 @@ fn read_tail(path: &Path, want_prompt: bool) -> Tail {
 fn scan_tail(lines: &[&str]) -> Tail {
     let mut last_timestamp = None;
     let mut ai_title = None;
+    let mut custom_title = None;
     let mut last_prompt = None;
     let mut last_user = None;
     let mut last_close = None;
@@ -797,6 +809,11 @@ fn scan_tail(lines: &[&str]) -> Tail {
             Some("ai-title") => {
                 if let Some(t) = value.get("aiTitle").and_then(|t| t.as_str()) {
                     ai_title = Some(t.to_string());
+                }
+            }
+            Some("custom-title") => {
+                if let Some(t) = address::custom_title(line) {
+                    custom_title = Some(t);
                 }
             }
             Some("last-prompt") => {
@@ -849,6 +866,7 @@ fn scan_tail(lines: &[&str]) -> Tail {
     Tail {
         last_timestamp,
         title: ai_title.or(last_prompt),
+        custom_title,
         complete,
         last_assistant,
         cache_ttl,
