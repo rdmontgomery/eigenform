@@ -258,7 +258,7 @@ pub fn resolve(answer: &Value, tabs: &[TabIn]) -> Suggestion {
 
 /// Is this transcript line a prompt a person typed (not a tool result, a slash-command
 /// echo or a system reminder)? Its text if so.
-fn typed_prompt(entry: &Value) -> Option<String> {
+pub(crate) fn typed_prompt(entry: &Value) -> Option<String> {
     if entry["type"] != "user" || entry["isMeta"] == true || entry["isSidechain"] == true {
         return None;
     }
@@ -299,6 +299,11 @@ pub fn recent_prompts_in(jsonl: &str, n: usize) -> Vec<String> {
 }
 
 fn recent_prompts(path: &Path) -> Vec<String> {
+    last_prompts(path, PROMPTS_PER_TAB)
+}
+
+/// The last `n` prompts a person typed in a transcript, oldest first, from its tail.
+pub(crate) fn last_prompts(path: &Path, n: usize) -> Vec<String> {
     const TAIL: u64 = 256 * 1024;
     let Ok(mut f) = std::fs::File::open(path) else {
         return Vec::new();
@@ -311,21 +316,41 @@ fn recent_prompts(path: &Path) -> Vec<String> {
     if f.read_to_end(&mut buf).is_err() {
         return Vec::new();
     }
-    recent_prompts_in(&String::from_utf8_lossy(&buf), PROMPTS_PER_TAB)
+    recent_prompts_in(&String::from_utf8_lossy(&buf), n)
 }
 
-/// Run the grouper: `program -p` with the prompt on stdin. Blocking.
+/// Run the grouper. Blocking.
 fn run(
     cfg: &SuggestConfig,
     system: &str,
     model: Option<&str>,
     prompt: &str,
 ) -> Result<Value, String> {
-    let mut cmd = Command::new(&cfg.program);
+    headless(&cfg.program, system, model, prompt, &schema(), TIMEOUT).map_err(|e| {
+        if e.is_empty() {
+            "claude answered without groups".into()
+        } else {
+            e
+        }
+    })
+}
+
+/// `program -p` with no tools, no MCP and no transcript, the prompt on stdin, and its
+/// answer held to `schema`: the `structured_output`. Blocking. An empty error means it
+/// answered, but not in that shape.
+pub(crate) fn headless(
+    program: &str,
+    system: &str,
+    model: Option<&str>,
+    prompt: &str,
+    schema: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let mut cmd = Command::new(program);
     cmd.args(["-p", "--output-format", "json", "--tools", ""])
         .args(["--no-session-persistence", "--strict-mcp-config"])
         .args(["--system-prompt", system])
-        .args(["--json-schema", &schema().to_string()]);
+        .args(["--json-schema", &schema.to_string()]);
     if let Some(m) = model {
         cmd.args(["--model", m]);
     }
@@ -335,7 +360,7 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("couldn't start {}: {e}", cfg.program))?;
+        .map_err(|e| format!("couldn't start {program}: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(prompt.as_bytes());
     }
@@ -360,10 +385,10 @@ fn run(
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() > TIMEOUT => {
+            Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("no answer within {}s", TIMEOUT.as_secs()));
+                return Err(format!("no answer within {}s", timeout.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(e.to_string()),
@@ -376,12 +401,7 @@ fn run(
         Some(v) if v["is_error"] != true && v["structured_output"].is_object() => {
             Ok(v["structured_output"].clone())
         }
-        Some(v) => Err(clip(
-            v["result"]
-                .as_str()
-                .unwrap_or("claude answered without groups"),
-            300,
-        )),
+        Some(v) => Err(clip(v["result"].as_str().unwrap_or(""), 300)),
         None if !status.success() => Err(clip(
             if stderr.trim().is_empty() {
                 &stdout

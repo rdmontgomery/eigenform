@@ -5,7 +5,7 @@
 
 mod helpers;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Once;
 use std::time::Duration;
 
@@ -71,6 +71,19 @@ async fn roster(base: &str) -> Vec<serde_json::Value> {
     serde_json::from_str(&helpers::http_get(base, "/api/pty").await).unwrap()
 }
 
+/// Check that a fresh claude was given its own id and the address made from it, ahead
+/// of everything else; return what follows.
+fn pinned(args: &[String], cwd: &Path) -> Vec<String> {
+    assert_eq!(
+        args.first().map(String::as_str),
+        Some("--session-id"),
+        "{args:?}"
+    );
+    assert_eq!(args.get(2).map(String::as_str), Some("--name"), "{args:?}");
+    assert_eq!(args[3], eigenform_forest::peer_address(cwd, &args[1]));
+    args[4..].to_vec()
+}
+
 /// The argv the fake claude recorded in `dir`, once it has run.
 async fn recorded_args(dir: &Path) -> Vec<String> {
     for _ in 0..100 {
@@ -101,7 +114,7 @@ async fn spawns_claude_headless_with_the_prompt_and_lists_it() {
     assert_eq!(created["cwd"], cwd.as_str());
 
     assert_eq!(
-        recorded_args(work.path()).await,
+        pinned(&recorded_args(work.path()).await, work.path()),
         vec!["--".to_string(), "--fix the flaky test".to_string()]
     );
 
@@ -113,39 +126,9 @@ async fn spawns_claude_headless_with_the_prompt_and_lists_it() {
         .expect("headless pty is listed");
     assert_eq!(row["cwd"], cwd.as_str());
 
-    // The fresh-session watcher still adopts the uuid. Keep writing new transcripts in
-    // case the first lands before the watcher took its baseline.
-    // Claude Code's project dir name: every character outside [A-Za-z0-9-] becomes `-`.
-    let escaped: String = cwd
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let pdir: PathBuf = projects.path().join(escaped);
-    std::fs::create_dir_all(&pdir).unwrap();
-    let mut written = Vec::new();
-    let mut adopted = None;
-    for n in 0..20 {
-        let uuid = format!("abcd0000-0000-4000-8000-{n:012}");
-        std::fs::write(pdir.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
-        written.push(uuid);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        adopted = roster(&base)
-            .await
-            .into_iter()
-            .find(|r| r["id"] == id.as_str())
-            .and_then(|r| r["uuid"].as_str().map(str::to_string));
-        if adopted.is_some() {
-            break;
-        }
-    }
-    let adopted = adopted.expect("uuid adopted from the new transcript");
-    assert!(written.contains(&adopted));
+    // The watcher adopts the transcript of the id claude was launched with.
+    let adopted = adopt(&base, projects.path(), &cwd, &id).await;
+    assert_eq!(adopted, recorded_args(work.path()).await[1]);
 
     // A browser can open it like any other live pty.
     let host = base.strip_prefix("http://").unwrap();
@@ -192,7 +175,7 @@ async fn no_prompt_starts_a_bare_session_and_create_makes_the_dir() {
     .await;
     assert_eq!(status, 201, "{body}");
     assert!(fresh.is_dir());
-    assert!(recorded_args(&fresh).await.is_empty());
+    assert!(pinned(&recorded_args(&fresh).await, &fresh).is_empty());
 
     let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
         .as_str()
@@ -249,8 +232,10 @@ async fn refuses_bad_requests_without_spawning() {
     assert!(roster(&bare).await.is_empty());
 }
 
-/// Write fresh transcripts into `cwd`'s project dir until pty `id` adopts one; its uuid.
+/// Write the transcript of the session claude was launched as into `cwd`'s project dir,
+/// after a neighbour's, and wait for pty `id` to adopt it; its uuid.
 async fn adopt(base: &str, projects: &Path, cwd: &str, id: &str) -> String {
+    let born = recorded_args(Path::new(cwd)).await[1].clone();
     let escaped: String = cwd
         .chars()
         .map(|c| {
@@ -263,9 +248,14 @@ async fn adopt(base: &str, projects: &Path, cwd: &str, id: &str) -> String {
         .collect();
     let pdir = projects.join(escaped);
     std::fs::create_dir_all(&pdir).unwrap();
-    for n in 0..20 {
-        let uuid = format!("abcd0000-0000-4000-8000-{n:012}");
-        std::fs::write(pdir.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+    // Another session born in the same dir meanwhile must not be taken for this one.
+    std::fs::write(
+        pdir.join("abcd0000-0000-4000-8000-000000000000.jsonl"),
+        "{}\n",
+    )
+    .unwrap();
+    for _ in 0..20 {
+        std::fs::write(pdir.join(format!("{born}.jsonl")), "{}\n").unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
         if let Some(u) = roster(base)
             .await

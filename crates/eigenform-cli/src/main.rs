@@ -772,6 +772,9 @@ fn daemon(
             "claude",
             home_dir().map(|h| h.join(".eigenform/skills/group-tabs.md")),
         )),
+        titles: Some(eigenform_daemon::titles::TitleConfig {
+            program: "claude".into(),
+        }),
         peek: Some(eigenform_daemon::peek::PeekConfig {
             gh: "gh".into(),
             config_file: home_dir().map(|h| h.join(".eigenform/peek.json")),

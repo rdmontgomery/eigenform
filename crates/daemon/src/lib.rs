@@ -65,6 +65,7 @@ mod session;
 pub mod snooze;
 pub mod suggest;
 pub mod themes;
+pub mod titles;
 pub mod turns;
 mod watch;
 
@@ -155,6 +156,9 @@ pub struct Config {
     /// How the side panel reads PRs (`gh`) and Jira tickets (`peek.json`'s command).
     /// None = `/api/peek/*` answers 503.
     pub peek: Option<peek::PeekConfig>,
+    /// How to run the model that titles the sessions eigenform names (`titles`). None =
+    /// they show their last prompt in place of a title.
+    pub titles: Option<titles::TitleConfig>,
 }
 
 /// Shared router state: pure [`Config`] plus the runtime [`host::SessionHost`]. `Config`

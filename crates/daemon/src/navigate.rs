@@ -10,8 +10,9 @@
 //! - several matches: 300 with a page listing them, each linking to its full uuid
 //! - none: 404 with a page saying nothing matched
 //!
-//! The candidates are the forest snapshot's rows (`GET /api/forest`), so a peer name only
-//! resolves while its session runs: the name lives in the session's live claim. A full
+//! The candidates are the forest snapshot's rows (`GET /api/forest`). A running session's
+//! peer name comes from its live claim; an exited one's from the name eigenform pinned it
+//! to (`forest::address`), so it resolves only if eigenform launched or resumed it. A full
 //! scan takes seconds on a busy machine, so the rows of the forest stream's last scan
 //! answer first; a reference they don't resolve to one session gets a fresh scan.
 
