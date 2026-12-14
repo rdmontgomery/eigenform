@@ -395,6 +395,12 @@ pub(crate) async fn turn_hook_route(
     state.turns.record(&token, &event);
     if matches!(
         event.get("hook_event_name").and_then(|v| v.as_str()),
+        Some("UserPromptSubmit" | "Stop")
+    ) {
+        crate::titles::on_turn(&state, &event);
+    }
+    if matches!(
+        event.get("hook_event_name").and_then(|v| v.as_str()),
         Some("Stop" | "StopFailure")
     ) {
         crate::outbox::deliver_wakes(&state, &token);

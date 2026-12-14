@@ -74,8 +74,11 @@ from `~/.claude/sessions/<pid>.json`.
   with `--name <custom-title, else that same address>` (`crates/forest/src/address.rs`).
   The address is a function of the uuid, so any relaunch recomputes it.
 - A `/rename` writes a `custom-title` too, so a resume keeps the user's choice.
-- A session named at birth gets no AI title, so its rail title falls back to the last
-  prompt. The `peer` line carries the name.
+- A session named at birth gets no AI title from Claude Code (step 6), so on its turn
+  hooks the daemon asks Haiku for one from the first prompt and keeps it under
+  `<state_dir>/titles/` (`crates/daemon/src/titles.rs`); the forest prefers Claude Code's
+  `ai-title`, then that, then the last prompt. A session that had an `ai-title` before it
+  was pinned keeps it: the row is carried forward (step 5).
 - Sessions started outside eigenform still get Claude Code's own name, which can change.
 - If a later claude stops writing `custom-title` for `--name`, or starts accepting a uuid
   as `to`, this spike and `address.rs` are what to revisit.

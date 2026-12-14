@@ -16,6 +16,7 @@ fn sref(uuid: &str, recency: &str, title: &str) -> SessionRef {
         cwd: "/home/me/p".into(),
         recency: at(recency),
         title: Some(title.to_string()),
+        ai_titled: true,
         name: None,
     }
 }

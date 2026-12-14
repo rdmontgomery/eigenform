@@ -16,8 +16,10 @@ use thiserror::Error;
 
 pub mod address;
 pub mod digest;
+pub mod titles;
 pub use address::{launch_name, peer_address, pinned_name};
 pub use digest::{cached_digest, session_digest, Digest, Facets, PeerMessage};
+pub use titles::{generated_title, needs_generated_title, save_title};
 
 /// First tail window read; doubles on escalation up to the whole file.
 const TAIL_WINDOW: u64 = 64 * 1024;
@@ -37,6 +39,8 @@ pub struct SessionRef {
     pub recency: DateTime<Utc>,
     /// Last `ai-title`, else a snippet of the last `last-prompt`.
     pub title: Option<String>,
+    /// Whether `title` is Claude Code's `ai-title` rather than a prompt snippet.
+    pub ai_titled: bool,
     /// The name it was given with `--name` or `/rename`, if the tail still records it:
     /// what peers message it by once it runs again.
     pub name: Option<String>,
@@ -254,6 +258,7 @@ pub fn session_ref(stub: &SessionStub) -> SessionRef {
         cwd: stub.cwd.clone(),
         recency,
         title: tail.title,
+        ai_titled: tail.ai_titled,
         name: tail.custom_title,
     }
 }
@@ -640,9 +645,16 @@ pub fn live_forest_with(
             None => SessionState::Recent,
         };
         let digest = cached_digest(state_dir, &r.uuid, &r.path);
+        // A session eigenform named gets no `ai-title` from Claude Code; the daemon
+        // writes one in its place (`titles`).
+        let title = if r.ai_titled {
+            r.title.clone()
+        } else {
+            generated_title(state_dir, &r.uuid).or_else(|| r.title.clone())
+        };
         out.push(LiveSession {
             uuid: r.uuid.clone(),
-            title: r.title.clone(),
+            title,
             cwd: r.cwd.clone(),
             recency: r.recency,
             live: is_live,
@@ -706,6 +718,8 @@ struct Tail {
     title: Option<String>,
     /// Last `custom-title`: the name set with `--name` or `/rename`.
     custom_title: Option<String>,
+    /// `title` came from an `ai-title` row.
+    ai_titled: bool,
     /// Did the last turn close? Ready iff the last `turn_duration` row follows the last
     /// `user` row (a turn completed after the latest prompt). A trailing user prompt with
     /// no close means a turn is in flight (working). No user row in the window → assume
@@ -725,6 +739,7 @@ impl Tail {
             last_timestamp: None,
             title: None,
             custom_title: None,
+            ai_titled: false,
             complete: true,
             last_assistant: None,
             cache_ttl: None,
@@ -865,6 +880,7 @@ fn scan_tail(lines: &[&str]) -> Tail {
     };
     Tail {
         last_timestamp,
+        ai_titled: ai_title.is_some(),
         title: ai_title.or(last_prompt),
         custom_title,
         complete,
