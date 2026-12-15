@@ -2,7 +2,7 @@
 // Run: `node --test` (native TS via --experimental-strip-types in Node 22+).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { downFeeds, feedRows, formatAge, safeLink } from "./feeds.ts";
+import { downFeeds, feedRows, formatAge, groupByKind, providerDismisses, safeLink } from "./feeds.ts";
 import type { Feed, FeedItem } from "./feeds.ts";
 
 function item(id: string, at?: string): FeedItem {
@@ -40,4 +40,24 @@ test("safeLink: only http(s)", () => {
   assert.equal(safeLink("data:text/html,x"), null);
   assert.equal(safeLink("not a url"), null);
   assert.equal(safeLink(undefined), null);
+});
+
+test("groupByKind: groups in first-row order, rows keep their order", () => {
+  const rows = [
+    { feed: "a", item: { ...item("r1"), kind: "review" } },
+    { feed: "a", item: { ...item("s1"), kind: "sprint" } },
+    { feed: "b", item: { ...item("r2"), kind: "review" } },
+  ];
+  assert.deepEqual(
+    groupByKind(rows).map((g) => `${g.kind}:${g.rows.map((r) => r.item.id).join(",")}`),
+    ["review:r1,r2", "sprint:s1"],
+  );
+});
+
+test("providerDismisses: a dismiss-like action label, not any action", () => {
+  const withActions = (...labels: string[]) => ({ ...item("x"), actions: labels.map((label) => ({ label })) });
+  assert.equal(providerDismisses(withActions("Start review", "Dismiss")), true);
+  assert.equal(providerDismisses(withActions("Snooze 1d")), true);
+  assert.equal(providerDismisses(withActions("Start session")), false);
+  assert.equal(providerDismisses(withActions()), false);
 });

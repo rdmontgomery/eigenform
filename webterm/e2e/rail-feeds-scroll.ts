@@ -21,8 +21,9 @@ const ITEMS = Array.from({ length: 20 }, (_, i) => ({
   title: `PR ${i} wants a look`,
   detail: "a thing to look at",
   at: new Date(Date.now() - i * 60_000).toISOString(),
-  actions: [{ label: "Approve" }],
+  actions: [{ label: "Approve" }, { label: "Dismiss" }],
 }));
+let live = ITEMS;
 
 let dir: string;
 let browser: Browser;
@@ -56,6 +57,12 @@ before(async () => {
     if (url.origin !== ORIGIN) return route.abort();
     const file = files[url.pathname];
     if (file) return route.fulfill({ body: file.body, contentType: file.type });
+    if (url.pathname === "/api/feeds/act") {
+      const { item } = route.request().postDataJSON() as { item: string };
+      live = live.filter((i) => i.id !== item);
+      return route.fulfill({ json: { ok: true, status: 200 } });
+    }
+    if (url.pathname === "/api/feeds") return route.fulfill({ json: { feeds: [{ name: "inbox", ok: true, items: live }] } });
     if (url.pathname in json) return route.fulfill({ json: json[url.pathname] });
     return route.fulfill({ status: 404, body: "" });
   });
@@ -85,4 +92,20 @@ test("a reload of Needs you keeps the list where you scrolled it", async () => {
 
   assert.equal(await scrollTop(), 200);
   assert.equal(await row!.evaluate((r) => r.isConnected), true, "an unchanged row was rebuilt");
+});
+
+test("dismissing a row at the bottom leaves the list at the bottom", async () => {
+  const list = ".rail-feeds-list";
+  await page.$eval(list, (l) => (l.scrollTop = l.scrollHeight));
+  const before = await page.$eval(list, (l) => ({ top: l.scrollTop, max: l.scrollHeight - l.clientHeight }));
+  assert.ok(before.top > 200 && before.top === before.max, `scrolled to the bottom: ${JSON.stringify(before)}`);
+  const last = page.locator(".rail-feed-row").last();
+  const title = await last.locator(".rail-feed-title").textContent();
+  const reloaded = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/feeds");
+  await last.locator("button", { hasText: "Dismiss" }).click();
+  await reloaded;
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50))));
+  const after = await page.$eval(list, (l) => ({ top: l.scrollTop, max: l.scrollHeight - l.clientHeight }));
+  assert.equal(await page.locator(".rail-feed-title", { hasText: title! }).count(), 0, "the dismissed row is gone");
+  assert.ok(after.top > 200 && after.max - after.top < 2, `still at the bottom: ${JSON.stringify(after)}`);
 });

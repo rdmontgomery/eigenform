@@ -75,3 +75,24 @@ export function safeLink(url: string | undefined): string | null {
     return null;
   }
 }
+
+export interface KindGroup {
+  kind: string;
+  rows: FeedRow[];
+}
+
+/** Rows grouped by kind, groups in the order their first (oldest) row appears. */
+export function groupByKind(rows: FeedRow[]): KindGroup[] {
+  const groups = new Map<string, FeedRow[]>();
+  for (const r of rows) {
+    const g = groups.get(r.item.kind);
+    if (g) g.push(r);
+    else groups.set(r.item.kind, [r]);
+  }
+  return [...groups].map(([kind, rows]) => ({ kind, rows }));
+}
+
+/** Whether the provider offers its own way to make the item go away. */
+export function providerDismisses(item: FeedItem): boolean {
+  return item.actions.some((a) => /^(dismiss|hide|snooze|ignore)\b/i.test(a.label.trim()));
+}
