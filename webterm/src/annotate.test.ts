@@ -109,3 +109,10 @@ test("stagedPayload: without bracketed paste, flattened to one line — no CR/LF
   assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(p));
   assert.equal(p, "line one / line two / three31m");
 });
+
+test("mdBlocks: a fenced block keeps its info string as lang", () => {
+  const [ts, bare] = mdBlocks("```ts\nconst a = 1;\n```\n\n```\nplain\n```");
+  assert.equal(ts!.lang, "ts");
+  assert.equal(ts!.text, "const a = 1;");
+  assert.equal(bare!.lang, undefined);
+});

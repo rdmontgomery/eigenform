@@ -22,6 +22,8 @@ export interface Block {
   marker?: string;
   /** Text of the nearest heading above (itself, for a heading); "" before any. */
   section: string;
+  /** A fenced code block's info string (```ts → "ts"); code only, absent when bare. */
+  lang?: string;
 }
 
 /** Split a markdown source into annotatable blocks. Not a full CommonMark parser —
@@ -55,14 +57,16 @@ export function mdBlocks(src: string): Block[] {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    const fence = /^\s*(```+|~~~+)/.exec(line);
+    const fence = /^\s*(```+|~~~+)\s*([\w+#.-]*)/.exec(line);
     if (fence) {
       flushAll();
       const close = fence[1]!;
       const body: string[] = [];
       i++;
       while (i < lines.length && !lines[i]!.trimStart().startsWith(close)) body.push(lines[i++]!);
-      out.push({ type: "code", text: body.join("\n"), depth: 0, section });
+      const code: Block = { type: "code", text: body.join("\n"), depth: 0, section };
+      if (fence[2]) code.lang = fence[2];
+      out.push(code);
       continue;
     }
     if (line.trim() === "") {
