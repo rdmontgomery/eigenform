@@ -1,0 +1,74 @@
+name: Release retry
+
+# GitHub gives up on a job that waits about 15 minutes for a hosted macOS arm64 runner
+# ("not acquired by Runner of type hosted even after multiple attempts"). Release's own
+# timeout-minutes can't help: it only counts once a runner picks the job up. When a
+# Release run fails that way, this re-runs its failed jobs, up to MAX_ATTEMPTS in all.
+# Any other failure is left alone.
+#
+# One run loops through every retry itself: a re-run started with GITHUB_TOKEN doesn't
+# trigger workflows, so this wouldn't fire again for the attempts it starts.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: release-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      MAX_ATTEMPTS: 5
+    steps:
+      - name: re-run while no runner was acquired
+        run: |
+          set -euo pipefail
+
+          # True when a failed or cancelled job of this attempt never got a runner.
+          starved() {
+            local url messages=""
+            for url in $(gh api "repos/$REPO/actions/runs/$RUN/attempts/$1/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .check_run_url'); do
+              messages+=$(gh api "${url#https://api.github.com/}/annotations" --jq '.[].message')$'\n'
+            done
+            [[ "$messages" == *"not acquired by Runner"* ]]
+          }
+
+          attempt=$(gh api "repos/$REPO/actions/runs/$RUN" --jq .run_attempt)
+          while :; do
+            if ! starved "$attempt"; then
+              echo "attempt $attempt didn't fail for want of a runner; leaving it"
+              exit 0
+            fi
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::error::no macOS runner after $attempt attempts; re-run Release by hand"
+              exit 1
+            fi
+            echo "attempt $attempt got no runner; re-running failed jobs"
+            gh run rerun "$RUN" --repo "$REPO" --failed
+            next=$((attempt + 1))
+            while :; do
+              sleep 60
+              read -r now status conclusion < <(gh api "repos/$REPO/actions/runs/$RUN" \
+                --jq '"\(.run_attempt) \(.status) \(.conclusion // "none")"')
+              [ "$now" -ge "$next" ] && [ "$status" = completed ] && break
+            done
+            attempt=$now
+            if [ "$conclusion" = success ]; then
+              echo "released on attempt $attempt"
+              exit 0
+            fi
+          done
