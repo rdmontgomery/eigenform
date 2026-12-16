@@ -273,3 +273,29 @@ test("patchDiff: drops headers, hunk markers, and context", () => {
   assert.equal(d.del, 0);
   assert.deepEqual(d.lines.map((l) => l.text), ["one", "two"]);
 });
+
+// ---------------------------------------------------------------------------
+// output formats (highlight.ts)
+// ---------------------------------------------------------------------------
+
+test("toolView bash: a cat of a markdown file renders as markdown", () => {
+  const v = toolView(tool({ kind: "Bash", input: { command: "cat /x/brief.md" }, output: "# Brief" }));
+  assert.deepEqual(v.body, { kind: "command", command: "cat /x/brief.md", output: "# Brief", format: "md" });
+});
+
+test("toolView bash: other commands' output stays plain", () => {
+  const v = toolView(tool({ kind: "Bash", input: { command: "git status" }, output: "clean" }));
+  assert.equal((v.body as { format?: unknown }).format, null);
+});
+
+test("toolView read: carries the file's content without Read's line numbers", () => {
+  const v = toolView(tool({ kind: "Read", input: { file_path: "/s/score.py" }, output: "1\tdef f():\n2\t    pass" }));
+  assert.deepEqual(v.body, { kind: "readinfo", file: "/s/score.py", lines: 2, content: "def f():\n    pass", format: "py" });
+});
+
+test("toolView edit: diff lines know their file's language", () => {
+  const v = toolView(tool({ kind: "Edit", input: { file_path: "a.ts", old_string: "a", new_string: "b" } }));
+  assert.equal((v.body as { lang?: unknown }).lang, "ts");
+  const md = toolView(tool({ kind: "Edit", input: { file_path: "a.md", old_string: "a", new_string: "b" } }));
+  assert.equal((md.body as { lang?: unknown }).lang, null);
+});

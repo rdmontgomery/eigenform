@@ -15,9 +15,10 @@
  *     prose. Click the text or the chevron to expand.
  *   - Tool calls render as scannable per-type rows (toolview.ts):
  *     [tinted icon] Verb · headline … [+N −M | count] [⌄⌄] [▸], expanding to
- *     structured I/O (bash command/output, edit mini-diff, read info line,
+ *     structured I/O (bash command/output, edit mini-diff, read content,
  *     grep matches, todo checklist). Unknown kinds keep the raw input/output
- *     drill-down so nothing is hidden.
+ *     drill-down so nothing is hidden. Outputs are made readable by rich.ts:
+ *     code is coloured, markdown files render, and a grip resizes each box.
  *
  * Outliner controls — "expand/collapse all below" at three levels:
  *   - Header: "⌄⌄ N turns" toggles the whole transcript (turns + tool I/O).
@@ -52,6 +53,8 @@ import { groupTurns, toolExpandKey } from "./turns.ts";
 import type { TurnGroup, Exchange, Tool } from "./turns.ts";
 import { toolView, toolsSummary } from "./toolview.ts";
 import type { ToolView } from "./toolview.ts";
+import type { Format } from "./highlight.ts";
+import { appendCode, fillOutput, resizeGrip } from "./rich.ts";
 import { icon } from "./icons.ts";
 import { subscribeWatch } from "./watch.ts";
 import { el, KeyedEls, syncChildren } from "./dom.ts";
@@ -186,12 +189,23 @@ export function mountDrawer(
   let turnCol: Record<string, boolean> = {};
   /** true = open. Keys toolExpandKey(n, i). */
   let toolMap: Record<string, boolean> = {};
+  /** An output box's dragged height in px. Keys "<toolExpandKey>:<slot>". */
+  let boxSizes: Record<string, number> = {};
+  /** true = show this output as plain source instead of rendered. Same keys. */
+  let rawView: Record<string, boolean> = {};
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
-      const s = JSON.parse(raw) as { turnCol?: Record<string, boolean>; toolMap?: Record<string, boolean> };
+      const s = JSON.parse(raw) as {
+        turnCol?: Record<string, boolean>;
+        toolMap?: Record<string, boolean>;
+        boxSizes?: Record<string, number>;
+        rawView?: Record<string, boolean>;
+      };
       turnCol = s.turnCol ?? {};
       toolMap = s.toolMap ?? {};
+      boxSizes = s.boxSizes ?? {};
+      rawView = s.rawView ?? {};
     }
   } catch {
     // Corrupt entry — start from defaults.
@@ -199,7 +213,7 @@ export function mountDrawer(
 
   function persist() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({ turnCol, toolMap }));
+      localStorage.setItem(STORE_KEY, JSON.stringify({ turnCol, toolMap, boxSizes, rawView }));
     } catch {
       // Quota/private-mode — collapse state just won't survive reloads.
     }
@@ -313,6 +327,7 @@ export function mountDrawer(
         userCollapsed(group.turnNumber),
         asstCollapsed(group.turnNumber),
         group.toolExchanges.map((_, i) => toolOpen(toolExpandKey(group.turnNumber, i))),
+        group.toolExchanges.map((_, i) => rawView[`${toolExpandKey(group.turnNumber, i)}:out`] ?? false),
         openFrom[idx],
       ]);
       return keptGroups.get(`${base}\0${n}`, sig, () => renderGroup(group, idx));
@@ -563,7 +578,7 @@ export function mountDrawer(
 
     if (isOpen) {
       const bodyEl = el("div", "tool-body");
-      bodyEl.append(...renderToolBody(view, tool));
+      bodyEl.append(...renderToolBody(view, tool, key));
       wrap.append(bodyEl);
     }
 
@@ -571,16 +586,42 @@ export function mountDrawer(
   }
 
   /** Labeled inset box (command/output/skill/url). */
-  function inset(label: string, error = false): { wrap: HTMLElement; box: HTMLElement } {
+  function inset(label: string, error = false): { wrap: HTMLElement; lab: HTMLElement; box: HTMLElement } {
     const wrap = el("div", "tool-inset");
     const lab = el("div", `tool-inset-label${error ? " tool-inset-label--error" : ""}`);
     lab.textContent = label;
     const box = el("div", "tool-inset-box");
     wrap.append(lab, box);
-    return { wrap, box };
+    return { wrap, lab, box };
   }
 
-  function renderToolBody(view: ToolView, tool: Tool): HTMLElement[] {
+  /**
+   * An output inset that reads well: code is coloured, markdown is rendered
+   * (with a toggle back to source), and a grip under the box resizes it.
+   */
+  function outputInset(label: string, text: string, format: Format | null, key: string): HTMLElement {
+    const o = inset(label);
+    const rendered = format === "md" && !rawView[key];
+    if (format === "md") {
+      const toggle = el("button", "tool-inset-toggle");
+      toggle.type = "button";
+      toggle.textContent = rendered ? "source" : "rendered";
+      toggle.title = rendered ? "Show the markdown source" : "Render the markdown";
+      toggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        rawView[key] = rendered;
+        if (!rawView[key]) delete rawView[key];
+        persist();
+        render(currentGroups);
+      });
+      o.lab.append(toggle);
+    }
+    fillOutput(o.box, text, format === "md" && !rendered ? null : format);
+    o.wrap.append(resizeGrip(o.box, key, boxSizes, persist));
+    return o.wrap;
+  }
+
+  function renderToolBody(view: ToolView, tool: Tool, key: string): HTMLElement[] {
     const b = view.body;
 
     if (b.kind === "command") {
@@ -591,9 +632,8 @@ export function mountDrawer(
       cmd.box.append(prompt, document.createTextNode(b.command));
       out.push(cmd.wrap);
       if (b.output !== undefined && b.output !== "") {
-        const o = inset(tool.truncated ? "output (truncated at 50 KB)" : "output");
-        o.box.textContent = b.output;
-        out.push(o.wrap);
+        const label = tool.truncated ? "output (truncated at 50 KB)" : "output";
+        out.push(outputInset(label, b.output, b.format ?? null, `${key}:out`));
       }
       return out;
     }
@@ -604,7 +644,9 @@ export function mountDrawer(
       const file = document.createElement("b");
       file.textContent = b.file;
       info.append(file);
-      return [info];
+      if (b.content === undefined || b.content === "") return [info];
+      const label = tool.truncated ? "content (truncated at 50 KB)" : "content";
+      return [info, outputInset(label, b.content, b.format ?? null, `${key}:out`)];
     }
 
     if (b.kind === "diff") {
@@ -614,7 +656,8 @@ export function mountDrawer(
         const sign = el("span", "tool-diff-sign");
         sign.textContent = line.sign;
         const text = el("span", "tool-diff-text");
-        text.textContent = line.text;
+        if (b.lang) appendCode(text, line.text, b.lang);
+        else text.textContent = line.text;
         ln.append(sign, text);
         box.append(ln);
       }
@@ -644,6 +687,7 @@ export function mountDrawer(
         }
         m.box.append(row);
       }
+      m.wrap.append(resizeGrip(m.box, `${key}:out`, boxSizes, persist));
       return [m.wrap];
     }
 
@@ -664,6 +708,10 @@ export function mountDrawer(
         list.append(row);
       }
       return [list];
+    }
+
+    if (b.kind === "inset" && b.label === "consult") {
+      return [outputInset(b.label, b.text, "md", `${key}:out`)];
     }
 
     if (b.kind === "inset") {

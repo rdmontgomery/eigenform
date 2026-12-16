@@ -16,6 +16,8 @@
  * PURE: no DOM, no fetch — tested with node --test (toolview.test.ts).
  */
 
+import { fileOfCommand, formatFor, stripLineNumbers } from "./highlight.ts";
+import type { Format, Lang } from "./highlight.ts";
 import type { Exchange, Tool } from "./turns.ts";
 
 // ---------------------------------------------------------------------------
@@ -41,9 +43,9 @@ export type ToolAccessory =
   | { kind: "subagent"; turns: number };
 
 export type ToolBody =
-  | { kind: "command"; command: string; output?: string }
-  | { kind: "readinfo"; file: string; lines: number; range?: string }
-  | { kind: "diff"; lines: DiffLine[]; truncated: number }
+  | { kind: "command"; command: string; output?: string; format?: Format | null }
+  | { kind: "readinfo"; file: string; lines: number; range?: string; content?: string; format?: Format | null }
+  | { kind: "diff"; lines: DiffLine[]; truncated: number; lang?: Lang | null }
   | { kind: "matches"; lines: string[] }
   | { kind: "todos"; items: { text: string; s: "done" | "doing" | "todo" }[] }
   | { kind: "inset"; label: string; text: string }
@@ -108,6 +110,12 @@ function toolType(kind: string): ToolType {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** The language a file's code colours as; markdown diffs stay plain. */
+function codeLang(file: string): Lang | null {
+  const f = formatFor(file);
+  return f === "md" ? null : f;
+}
 
 function basename(p: string): string {
   const trimmed = p.replace(/\/+$/, "");
@@ -203,7 +211,7 @@ function patchView(base: ToolView, file: string, patch: string): ToolView {
     ...base,
     headline: basename(file),
     accessory: { kind: "stat", add: d.add, del: d.del },
-    body: { kind: "diff", lines: d.lines, truncated: d.truncated },
+    body: { kind: "diff", lines: d.lines, truncated: d.truncated, lang: codeLang(file) },
   };
 }
 
@@ -269,7 +277,8 @@ export function toolView(tool: Tool): ToolView {
         body: { kind: "command", command },
       };
       if (tool.output !== undefined) {
-        (view.body as { output?: string }).output = tool.output;
+        const file = fileOfCommand(command);
+        view.body = { kind: "command", command, output: tool.output, format: file ? formatFor(file) : null };
       }
       return view;
     }
@@ -282,9 +291,12 @@ export function toolView(tool: Tool): ToolView {
       const range =
         offset !== null && limit !== null ? `lines ${offset}–${offset + limit - 1}` : undefined;
       const lines = tool.output !== undefined ? lineCount(tool.output) : 0;
-      const body: ToolBody = range
-        ? { kind: "readinfo", file, lines, range }
-        : { kind: "readinfo", file, lines };
+      const body: Extract<ToolBody, { kind: "readinfo" }> = { kind: "readinfo", file, lines };
+      if (range) body.range = range;
+      if (tool.output) {
+        body.content = stripLineNumbers(tool.output);
+        body.format = formatFor(file);
+      }
       return {
         ...base,
         headline: range ? `${basename(file)} · ${range}` : basename(file),
@@ -307,7 +319,7 @@ export function toolView(tool: Tool): ToolView {
         ...base,
         headline: basename(file),
         accessory: { kind: "stat", add: d.add, del: d.del },
-        body: { kind: "diff", lines: d.lines, truncated: d.truncated },
+        body: { kind: "diff", lines: d.lines, truncated: d.truncated, lang: codeLang(file) },
       };
     }
 
@@ -322,7 +334,7 @@ export function toolView(tool: Tool): ToolView {
         ...base,
         headline: basename(file),
         accessory: { kind: "stat", add: lineCount(content), del: 0 },
-        body: { kind: "diff", lines: d.lines, truncated: d.truncated },
+        body: { kind: "diff", lines: d.lines, truncated: d.truncated, lang: codeLang(file) },
       };
     }
 
