@@ -14,7 +14,7 @@ The operator's guidance, possibly empty, and one JSON object per tab:
 - `h`: the tab's handle. Answer with handles only, exactly as given.
 - `title`: the session's title (an AI summary or a name the operator gave it).
 - `dir`: where it runs. Worktrees of one repo often sit side by side
-  (`~/src/app`, `~/src/app/feat-x`, `~/src/app-feat-y`): they are the same project.
+  (`~/code/app`, `~/code/app/feat-x`, `~/code/app-feat-y`): they are the same project.
   Review checkouts often look like `~/reviews/<repo>-<pr number>`.
 - `worked_on`: repos, branches, PRs (`pr:owner/repo#12`), issues and tickets the session
   actually touched.

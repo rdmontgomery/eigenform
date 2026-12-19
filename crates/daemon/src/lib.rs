@@ -61,11 +61,13 @@ pub mod peek;
 pub mod pins;
 pub mod plan_gate;
 mod pty;
+mod repo;
 mod session;
 pub mod snooze;
 pub mod suggest;
 pub mod themes;
 pub mod titles;
+pub mod trust;
 pub mod turns;
 mod watch;
 
@@ -150,6 +152,10 @@ pub struct Config {
     /// `~/.eigenform/outbound.json`: which tool calls reach people and so wait for an
     /// approved outbox ([`outbox`]). None or absent = nothing is gated.
     pub outbound_file: Option<PathBuf>,
+    /// `~/.eigenform/trust.json`: folders under which a session launched through
+    /// `POST /api/pty` gets its folder-trust question answered "Yes" ([`trust`]). None
+    /// or absent = never answered.
+    pub trust_file: Option<PathBuf>,
     /// How to run the headless Claude that suggests tab groupings (`suggest`). None =
     /// `POST /api/tabs/suggest` answers 503.
     pub suggest: Option<suggest::SuggestConfig>,
