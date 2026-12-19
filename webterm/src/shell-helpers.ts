@@ -429,17 +429,14 @@ export function tabSubtitle(cwd: string | undefined, label: string): string | nu
 // ---------------------------------------------------------------------------
 
 /**
- * The directory a tab groups under: its cwd, except that anything under a `src`
- * directory folds into `src/<repo>`, so `~/src/app` and its worktree
- * `~/src/app/feat-x` group together. The first `src` segment wins, so a repo's
- * own `src/` doesn't split it. "" when the cwd is unknown.
+ * The directory a tab groups under: its repository when the daemon reported one, so
+ * every worktree of a repo groups together wherever it sits on disk; else its cwd.
+ * "" when neither is known.
  */
-export function tabGroupKey(cwd: string | undefined): string {
-  if (!cwd) return "";
-  const parts = cwd.split("/").filter(Boolean);
-  const src = parts.indexOf("src");
-  const kept = src >= 0 && src + 1 < parts.length ? parts.slice(0, src + 2) : parts;
-  return `/${kept.join("/")}`;
+export function tabGroupKey(cwd: string | undefined, repo?: string | null): string {
+  const dir = repo || cwd;
+  if (!dir) return "";
+  return `/${dir.split("/").filter(Boolean).join("/")}`;
 }
 
 /**
@@ -467,10 +464,12 @@ export function orderByLastPrompt(
  * groups appear in the order of their first tab and keep their tabs' relative
  * order, so sorting first and grouping after orders the groups by their best tab.
  */
-export function groupByDirectory(items: readonly { id: string; cwd?: string }[]): string[] {
+export function groupByDirectory(
+  items: readonly { id: string; cwd?: string; repo?: string | null }[],
+): string[] {
   const groups = new Map<string, string[]>();
   for (const it of items) {
-    const key = tabGroupKey(it.cwd);
+    const key = tabGroupKey(it.cwd, it.repo);
     const ids = groups.get(key);
     if (ids) ids.push(it.id);
     else groups.set(key, [it.id]);
