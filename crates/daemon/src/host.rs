@@ -1079,6 +1079,15 @@ impl LivePty {
         }
     }
 
+    /// The visible grid as text rows, for code that reads what the session is showing.
+    pub fn screen_rows(&self) -> Vec<String> {
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .model
+            .rows_text()
+    }
+
     /// Classify this pty's [`PtyState`] (working/waiting/idle/exited) from its grid,
     /// time since last output, and exit flag (design doc §5; the classifier is the pure
     /// [`classify`]).
