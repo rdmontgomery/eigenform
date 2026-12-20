@@ -18,17 +18,18 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const now = Date.now();
 const minsAgo = (m: number) => new Date(now - m * 60_000).toISOString();
-// label, cwd, minutes since the last prompt (null: none found)
-const SESSIONS: [string, string, number | null][] = [
-  ["alpha", "/u/src/app/main", 30],
-  ["beta", "/u/notes", 5],
-  ["gamma", "/u/src/app", 50],
-  ["delta", "/u/src/other", null],
-  ["epsilon", "/u/src/app/feat-x", 1],
+// label, cwd, minutes since the last prompt (null: none found), repository (null: not git)
+const SESSIONS: [string, string, number | null, string | null][] = [
+  ["alpha", "/u/code/app/main", 30, "/u/code/app"],
+  ["beta", "/u/notes", 5, null],
+  ["gamma", "/u/code/app", 50, "/u/code/app"],
+  ["delta", "/u/code/other", null, "/u/code/other"],
+  ["epsilon", "/u/reviews/app-7", 1, "/u/code/app"],
 ];
-const PTYS = SESSIONS.map(([, cwd], n) => ({
+const PTYS = SESSIONS.map(([, cwd, , repo], n) => ({
   id: `pty-${n}`,
   cwd,
+  repo,
   uuid: uuid(n),
   state: "idle",
   spawnedAt: new Date(0).toISOString(),

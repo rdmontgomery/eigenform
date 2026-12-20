@@ -1867,6 +1867,7 @@ export function mountShell(appEl: HTMLElement): void {
     let ptys: PtyInfo[] | null = null;
     try {
       ptys = (await (await fetch("/api/pty")).json()) as PtyInfo[];
+      lastPtys = ptys;
     } catch {
       // Daemon still down (mid-rebuild). Retry with backoff until the ceiling.
       ptys = null;
@@ -2050,13 +2051,13 @@ export function mountShell(appEl: HTMLElement): void {
         : fetch("/api/forest").then((r) => r.json() as Promise<ForestItem[]>);
     const [p, f] = await Promise.all([ptys, forest]);
     lastForest ??= f;
+    lastPtys = p;
     return { ptys: p, forest: f };
   }
 
   async function refreshRoster() {
     try {
       const { ptys, forest } = await fetchRosterData();
-      lastPtys = ptys;
       railView.setRows(buildRoster(ptys, forest, railView.overrides()));
       void refreshPins();
 
@@ -2221,6 +2222,7 @@ export function mountShell(appEl: HTMLElement): void {
       const res = await fetch(`/api/snoozes/${encodeURIComponent(s.id)}`, { method: "DELETE" });
       if (!res.ok) return; // another window already woke it
       ptys = (await (await fetch("/api/pty")).json()) as PtyInfo[];
+      lastPtys = ptys;
     } catch {
       return;
     }
