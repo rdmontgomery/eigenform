@@ -29,7 +29,11 @@ fn fake_claude() {
         std::fs::write(
             &script,
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > .claude-args\n\
-             touch .claude-ran\nexec sleep 60\n",
+             touch .claude-ran\n\
+             if [ -e .trust-screen ]; then\n\
+             printf 'Do you trust this folder?\\n\\n \\342\\235\\257 1. Yes, I trust this folder\\n   2. No, exit\\n'\n\
+             read answer && touch .trust-answered\nfi\n\
+             exec sleep 60\n",
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -304,4 +308,103 @@ async fn a_parent_is_recorded_as_lineage_once_the_child_has_a_uuid() {
         helpers::http_delete(&base, &format!("/api/pty/{id}")).await,
         204
     );
+}
+
+/// A daemon whose `trust.json` lists `root`. Returns `(base, projects, config dir)`.
+async fn start_trusting(root: &Path) -> (String, tempfile::TempDir, tempfile::TempDir) {
+    fake_claude();
+    let projects = tempfile::tempdir().unwrap();
+    let conf = tempfile::tempdir().unwrap();
+    let trust_file = conf.path().join("trust.json");
+    std::fs::write(
+        &trust_file,
+        serde_json::json!({ "roots": [root.display().to_string()] }).to_string(),
+    )
+    .unwrap();
+    let base = serve(Config {
+        program: "sh".into(),
+        projects_dir: Some(projects.path().to_path_buf()),
+        trust_file: Some(trust_file),
+        ..Default::default()
+    })
+    .await;
+    (base, projects, conf)
+}
+
+async fn appears(path: &Path, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        if path.exists() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    path.exists()
+}
+
+#[tokio::test]
+async fn a_launch_under_a_trust_root_gets_its_trust_question_answered() {
+    let root = tempfile::tempdir().unwrap();
+    let (base, _projects, _conf) = start_trusting(root.path()).await;
+    let cwd = root.path().join("app/feat-x");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join(".trust-screen"), "").unwrap();
+
+    let (status, _) = create(
+        &base,
+        &serde_json::json!({ "new": cwd.display().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert!(
+        appears(&cwd.join(".trust-answered"), Duration::from_secs(10)).await,
+        "the trust question under a trust root should be answered"
+    );
+}
+
+#[tokio::test]
+async fn a_launch_outside_every_trust_root_is_left_to_the_user() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let (base, _projects, _conf) = start_trusting(root.path()).await;
+    std::fs::write(outside.path().join(".trust-screen"), "").unwrap();
+
+    let (status, _) = create(
+        &base,
+        &serde_json::json!({ "new": outside.path().display().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert!(appears(&outside.path().join(".claude-ran"), Duration::from_secs(10)).await);
+    assert!(
+        !appears(
+            &outside.path().join(".trust-answered"),
+            Duration::from_secs(2)
+        )
+        .await,
+        "a folder outside the roots must keep its trust question for the user"
+    );
+}
+
+#[tokio::test]
+async fn the_roster_names_each_ptys_repository() {
+    let (base, _projects) = start().await;
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+    let cwd = repo.path().join("sub");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let (status, body) = create(
+        &base,
+        &serde_json::json!({ "new": cwd.display().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].clone();
+    let row = roster(&base)
+        .await
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .expect("the new pty is listed");
+    assert_eq!(row["repo"], repo.path().display().to_string());
 }

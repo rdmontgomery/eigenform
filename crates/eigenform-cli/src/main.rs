@@ -768,6 +768,7 @@ fn daemon(
                 .context("could not determine home directory")?
                 .join(".eigenform/outbound.json"),
         ),
+        trust_file: home_dir().map(|h| h.join(".eigenform/trust.json")),
         suggest: Some(eigenform_daemon::suggest::SuggestConfig::new(
             "claude",
             home_dir().map(|h| h.join(".eigenform/skills/group-tabs.md")),

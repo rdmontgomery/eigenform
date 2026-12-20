@@ -396,6 +396,7 @@ pub(crate) async fn pty_create_route(
     push_prompt(&mut command, body.prompt);
     match spawn_registered(&state, command, hook_token) {
         Ok(live) => {
+            answer_trust_if_covered(&state, &live);
             if let Some(parent) = parent {
                 state.lineage.launched(
                     &live.id.to_string(),
@@ -545,6 +546,26 @@ fn queue_message(state: &AppState, live: &host::LivePty, prompt: &str) -> Respon
         .into_response()
 }
 
+/// When the launched session's folder is under a root in `trust.json`, answer its
+/// folder-trust question so it starts without waiting for a person.
+fn answer_trust_if_covered(state: &AppState, live: &Arc<host::LivePty>) {
+    let (Some(file), Some(cwd)) = (state.config.trust_file.as_deref(), live.cwd.as_deref()) else {
+        return;
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if !crate::trust::covered(cwd, &crate::trust::read_roots(file, home.as_deref())) {
+        return;
+    }
+    let events = state.events.clone();
+    let (id, cwd) = (live.id.to_string(), cwd.display().to_string());
+    crate::trust::answer_when_asked(live.clone(), move || {
+        events.record(
+            "trust-answered",
+            serde_json::json!({ "pty": id, "cwd": cwd }),
+        );
+    });
+}
+
 /// Append a first message to a claude command. Last, after `--`, so a prompt that starts
 /// with `-` is a message and not a flag; a blank prompt adds nothing.
 fn push_prompt(command: &mut PtyCommand, prompt: Option<String>) {
@@ -621,6 +642,7 @@ pub(crate) async fn pty_list_route(State(state): State<AppState>) -> Response {
             serde_json::json!({
                 "id": live.id.to_string(),
                 "cwd": live.cwd.as_ref().map(|c| c.display().to_string()),
+                "repo": live.cwd.as_deref().and_then(crate::repo::repo_root).map(|r| r.display().to_string()),
                 "name": uuid.as_deref().and_then(|u| names.get(u)),
                 "uuid": uuid,
                 "state": pty_state,

@@ -775,7 +775,13 @@ export function mountShell(appEl: HTMLElement): void {
   function reorderTabsOnce(order: TabOrder) {
     applyTabOrder(
       order === "directory"
-        ? groupByDirectory(tabs.map((t) => ({ id: t.id, cwd: t.descriptor.cwd })))
+        ? groupByDirectory(
+            tabs.map((t) => ({
+              id: t.id,
+              cwd: t.descriptor.cwd,
+              repo: lastPtys.find((p) => p.id === t.descriptor.ptyId)?.repo,
+            })),
+          )
         : orderByLastPrompt(
             tabs.map((t) => ({ id: t.id, lastPromptAt: forestItemFor(t)?.lastPromptAt })),
             order,
@@ -2008,6 +2014,8 @@ export function mountShell(appEl: HTMLElement): void {
 
   /** Latest forest snapshot pushed by /api/watch/forest; null until the first push. */
   let lastForest: ForestItem[] | null = null;
+  /** Latest /api/pty roster, for the repository each live tab belongs to. */
+  let lastPtys: PtyInfo[] = [];
   let forestStream: EventSource | null = null;
 
   /** Subscribe to forest pushes. The daemon sends the current snapshot on connect,
@@ -2048,6 +2056,7 @@ export function mountShell(appEl: HTMLElement): void {
   async function refreshRoster() {
     try {
       const { ptys, forest } = await fetchRosterData();
+      lastPtys = ptys;
       railView.setRows(buildRoster(ptys, forest, railView.overrides()));
       void refreshPins();
 

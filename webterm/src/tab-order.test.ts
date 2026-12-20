@@ -2,12 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { groupByDirectory, orderByLastPrompt, tabGroupKey } from "./shell-helpers.ts";
 
-test("tabGroupKey: a repo under src and its worktrees share a key", () => {
-  assert.equal(tabGroupKey("/Users/me/src/app"), "/Users/me/src/app");
-  assert.equal(tabGroupKey("/Users/me/src/app/feat-x"), "/Users/me/src/app");
-  assert.equal(tabGroupKey("/Users/me/src/app/main/src/lib"), "/Users/me/src/app");
-  assert.equal(tabGroupKey("/Users/me/src"), "/Users/me/src");
-  assert.equal(tabGroupKey("/Users/me/projects/tool/"), "/Users/me/projects/tool");
+test("tabGroupKey: the repository when known, else the cwd", () => {
+  assert.equal(tabGroupKey("/Users/me/code/app/feat-x", "/Users/me/code/app"), "/Users/me/code/app");
+  assert.equal(tabGroupKey("/Users/me/reviews/app-7", "/Users/me/code/app"), "/Users/me/code/app");
+  assert.equal(tabGroupKey("/Users/me/src/app/feat-x"), "/Users/me/src/app/feat-x");
+  assert.equal(tabGroupKey("/Users/me/projects/tool/", null), "/Users/me/projects/tool");
   assert.equal(tabGroupKey(undefined), "");
 });
 
@@ -25,12 +24,12 @@ test("orderByLastPrompt: recent or stale first, unknown times last in place", ()
 
 test("groupByDirectory: groups by first appearance, tabs keep their order", () => {
   const items = [
-    { id: "1", cwd: "/u/src/app/feat-x" },
+    { id: "1", cwd: "/u/code/app/feat-x", repo: "/u/code/app" },
     { id: "2", cwd: "/u/notes" },
-    { id: "3", cwd: "/u/src/app" },
+    { id: "3", cwd: "/u/code/app", repo: "/u/code/app" },
     { id: "4" },
     { id: "5", cwd: "/u/notes" },
-    { id: "6", cwd: "/u/src/app/main" },
+    { id: "6", cwd: "/u/reviews/app-7", repo: "/u/code/app" },
   ];
   assert.deepEqual(groupByDirectory(items), ["1", "3", "6", "2", "5", "4"]);
 });

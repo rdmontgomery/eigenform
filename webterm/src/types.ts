@@ -22,6 +22,8 @@ export type PtyState = "working" | "waiting" | "idle" | "exited";
  * - `cwd`: None when the pty was spawned without a working directory → null.
  * - `uuid`: None until the JSONL watcher or reconcile detects the session → null.
  * - `spawnedAt` / `lastActivity` / `lastInput`: ISO-8601 (rfc3339).
+ * - `repo`: the repository the cwd belongs to (the folder holding its common git dir,
+ *   shared by all its worktrees); null outside git. Optional for older daemons.
  * - `lastInput`: when a person last typed into the pty (spawn counts); for a claude
  *   with turn hooks, when a prompt last went in, null before the first. Optional so an
  *   older daemon that doesn't report it still parses.
@@ -34,6 +36,7 @@ export interface PtyInfo {
   spawnedAt: string;
   lastActivity: string;
   lastInput?: string | null;
+  repo?: string | null;
 }
 
 /**
