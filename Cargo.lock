@@ -489,6 +489,7 @@ dependencies = [
  "eigenform-surgery",
  "futures-util",
  "libc",
+ "memchr",
  "mime_guess",
  "nix",
  "notify",

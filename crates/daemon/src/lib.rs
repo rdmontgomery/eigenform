@@ -62,6 +62,7 @@ pub mod pins;
 pub mod plan_gate;
 mod pty;
 mod repo;
+pub mod search;
 mod session;
 pub mod snooze;
 pub mod suggest;
@@ -291,6 +292,7 @@ fn build(config: Config) -> (Router, AppState) {
         )
         .route("/s/{reference}", get(navigate::session_link_route))
         .route("/api/resolve/{reference}", get(navigate::resolve_route))
+        .route("/api/search", get(search::search_route))
         .route("/api/candidates", get(launcher::candidates_route))
         .route("/api/path", get(launcher::path_probe_route))
         .route("/api/health", get(health_route))

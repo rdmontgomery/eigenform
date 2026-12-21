@@ -19,6 +19,9 @@
  * it matches the title and dir as before, or a Jira issue the session worked on.
  *   ~pr:56   ~#56   ~repo:app                    …or merely mentioned in chat
  *
+ *   in:30d   in:12h   in:all                     how far back the rail's transcript
+ *                                                search reaches (default 7 days)
+ *
  * "Worked on" is the default because it is what you are usually looking for:
  * the session whose cwd is the repo, that ran `gh pr …` on the PR, opened it,
  * or called a GitHub tool on it. A leading `~` widens a term to sessions that
@@ -49,6 +52,8 @@ export interface ParsedQuery {
   /** Plain words, lowercased: each must appear in the item's text. */
   words: string[];
   facets: FacetTerm[];
+  /** The `in:` term: how far back transcript search reaches (`7d`, `12h`, `all`). */
+  window?: string;
 }
 
 /** `app#56` / `#56` / `56` / `app` → repo part and number. */
@@ -63,7 +68,13 @@ function refParts(v: string): { repo?: string; num?: number } | null {
 export function parseQuery(query: string): ParsedQuery {
   const words: string[] = [];
   const facets: FacetTerm[] = [];
+  let window: string | undefined;
   for (const raw of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const win = /^in:(\d+[dh]|all)$/.exec(raw);
+    if (win) {
+      window = win[1];
+      continue;
+    }
     const loose = raw.startsWith("~");
     const t = loose ? raw.slice(1) : raw;
     const kv = /^(pr|issue|repo|branch|ticket|jira):(.+)$/.exec(t);
@@ -95,7 +106,7 @@ export function parseQuery(query: string): ParsedQuery {
     }
     words.push(raw);
   }
-  return { words, facets };
+  return window ? { words, facets, window } : { words, facets };
 }
 
 function isTicket(word: string): boolean {
