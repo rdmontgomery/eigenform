@@ -57,6 +57,7 @@ import type { Format } from "./highlight.ts";
 import { appendCode, fillOutput, resizeGrip } from "./rich.ts";
 import { icon } from "./icons.ts";
 import { subscribeWatch } from "./watch.ts";
+import { revealWords } from "./transcript-search.ts";
 import { el, KeyedEls, syncChildren } from "./dom.ts";
 
 // ---------------------------------------------------------------------------
@@ -125,6 +126,8 @@ export interface DrawerActions {
   /** Called with each fetched payload, so a host can read its meta (the model) from
    *  the drawer's fetch instead of downloading the transcript a second time. */
   onLoad?: (session: { model?: string | null }) => void;
+  /** Search words: highlighted once the transcript first renders, and scrolled to. */
+  highlight?: readonly string[];
 }
 
 /**
@@ -907,6 +910,7 @@ export function mountDrawer(
 
   let unsubscribe: (() => void) | null = null;
   let closed = false;
+  let revealed = false;
 
   async function load() {
     if (closed) return;
@@ -914,6 +918,10 @@ export function mountDrawer(
     if (closed) return; // may have been closed while fetching
     if (session) {
       render(groupTurns(session.exchanges));
+      if (actions.highlight && !revealed) {
+        revealed = true;
+        revealWords(body, actions.highlight);
+      }
       actions.onLoad?.(session);
     }
   }

@@ -17,6 +17,7 @@ import { mountDrawer, type DrawerHandle } from "./drawer.ts";
 import { relativeRecency, inkFor } from "./shell-helpers.ts";
 import type { RosterRow } from "./roster.ts";
 import { el } from "./dom.ts";
+import { clearRevealedWords } from "./transcript-search.ts";
 
 export interface ForestPreviewOptions {
   /** Commit: launch/resume the previewed session. */
@@ -36,8 +37,9 @@ export interface ForestPreviewOptions {
 }
 
 export interface ForestPreviewHandle {
-  /** Show the float for `row`, anchored beside `anchor`. */
-  show(row: RosterRow, anchor: HTMLElement): void;
+  /** Show the float for `row`, anchored beside `anchor`. `highlight`: search words to
+   *  mark in the transcript and scroll to. */
+  show(row: RosterRow, anchor: HTMLElement, highlight?: readonly string[]): void;
   /** Hide the float and tear down its transcript. */
   hide(): void;
   isOpen(): boolean;
@@ -236,6 +238,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
   let open = false;
 
   function clearDrawer() {
+    clearRevealedWords();
     drawer?.close();
     drawer = null;
     bodyHost.innerHTML = "";
@@ -269,7 +272,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
     renderNote(true);
   }
 
-  function show(row: RosterRow, anchor: HTMLElement) {
+  function show(row: RosterRow, anchor: HTMLElement, highlight?: readonly string[]) {
     // Moving to another row while typing: the note goes to the row it was typed on.
     if (document.activeElement === noteEl && currentRow?.uuid !== row.uuid) saveNote();
     currentRow = row;
@@ -287,6 +290,7 @@ export function createForestPreview(opts: ForestPreviewOptions): ForestPreviewHa
         (newUuid, text) => opts.onFork?.(newUuid, text),
         {
           live: false,
+          ...(highlight?.length ? { highlight } : {}),
           onLoad: (session) => {
             if (open && currentRow?.uuid === uuid) modelEl.textContent = prettyModel(session.model ?? null);
           },

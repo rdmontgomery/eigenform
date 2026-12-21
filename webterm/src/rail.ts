@@ -12,6 +12,16 @@ import { splitPinned } from "./pins.ts";
 import { ageGroup, relativeRecency, type AgeGroup } from "./shell-helpers.ts";
 import { dotClasses, dotTitle, inkVar, livenessTag } from "./status.ts";
 import { noteLine } from "./notes.ts";
+import { matchesFacets, parseQuery } from "./facets.ts";
+import {
+  createTranscriptSearch,
+  markWords,
+  widerWindow,
+  windowLabel,
+  withWindow,
+  type TranscriptHit,
+  type TranscriptState,
+} from "./transcript-search.ts";
 
 const LS_OVERRIDES = "eigenform:term:overrides:v1";
 const LS_GROUPS = "eigenform:term:rail-groups:v1";
@@ -19,7 +29,7 @@ const LS_GROUPS = "eigenform:term:rail-groups:v1";
 /** A rail group: the pinned sessions on top, an age bucket for interactive sessions,
  *  or the one "headless" bucket that gathers every `claude -p` / SDK run regardless
  *  of age. */
-type RailGroup = "pinned" | AgeGroup | "headless";
+type RailGroup = "pinned" | AgeGroup | "headless" | "transcripts";
 
 const GROUP_LABELS: Record<RailGroup, string> = {
   pinned: "Pinned",
@@ -27,6 +37,7 @@ const GROUP_LABELS: Record<RailGroup, string> = {
   week: "This week",
   earlier: "Earlier",
   headless: "Headless",
+  transcripts: "In transcripts",
 };
 /** Groups that start folded until the user opens them. Headless runs are
  *  scripted noise next to the sessions you're driving by hand. */
@@ -169,6 +180,15 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   let lastRows: RosterRow[] = [];
   let searchQuery = "";
 
+  // Search through what was said, below the title matches (transcript-search.ts).
+  const transcript = createTranscriptSearch({ onUpdate: () => renderRail() });
+  /** Rows shown under "In transcripts": their preview marks the words. */
+  const transcriptRows = new Set<string>();
+  const transcriptWords = (): readonly string[] | undefined => {
+    const st = transcript.state();
+    return st.status === "idle" ? undefined : st.query.words;
+  };
+
   // ── Forest selection + preview float ──────────────────────────────────────
   // Focusing a row (click or ↑/↓) selects it and previews its transcript; launch
   // is a separate commit (Enter / double-click / the float's Launch button).
@@ -213,7 +233,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     if (anchor) {
       anchor.focus({ preventScroll: true });
       anchor.scrollIntoView({ block: "nearest" });
-      preview.show(row, anchor);
+      preview.show(row, anchor, transcriptRows.has(row.key) ? transcriptWords() : undefined);
     }
   }
 
@@ -292,6 +312,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   searchInput.addEventListener("input", () => {
     searchQuery = searchInput.value.trim().toLowerCase();
     searchClear.hidden = searchInput.value === "";
+    transcript.set(searchInput.value);
     renderRail();
   });
 
@@ -320,7 +341,8 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     const rows = searchQuery ? filterRows(lastRows, searchQuery) : lastRows;
     for (const r of rows) latestRows.set(r.key, r);
 
-    if (rows.length === 0) {
+    const tstate = searchQuery ? transcript.state() : ({ status: "idle" } as const);
+    if (rows.length === 0 && tstate.status === "idle") {
       setText(emptyEl, searchQuery ? "no matching sessions" : "no sessions");
       want.push(emptyEl);
     }
@@ -357,6 +379,9 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
         want.push(item);
       }
     }
+    transcriptRows.clear();
+    if (tstate.status !== "idle") renderTranscriptHits(tstate, want, now);
+
     rowCache.sweep();
     for (const k of latestRows.keys()) if (!rowEls.has(k)) latestRows.delete(k);
     syncChildren(railScroll, want);
@@ -397,8 +422,94 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   /** The row's element: the one it had while what it shows is unchanged. */
   const noteOf = (row: RosterRow) => (row.uuid ? (deps.notes?.get(row.uuid) ?? null) : null);
 
-  function railRow(row: RosterRow, now: number): HTMLElement {
-    const sig = JSON.stringify([
+  /** Sessions whose conversation holds the words, under the title matches: each one
+   *  not already listed above, with the passage that matched. Then a line saying
+   *  how far back it looked, with a button to look further. */
+  function renderTranscriptHits(
+    st: Exclude<TranscriptState, { status: "idle" }>,
+    want: HTMLElement[],
+    now: number,
+  ) {
+    const result = st.status === "done" ? st.result : st.status === "searching" ? st.prev : undefined;
+    const byUuid = new Map<string, RosterRow>();
+    for (const r of lastRows) if (r.uuid) byUuid.set(r.uuid, r);
+    const { facets } = parseQuery(searchQuery);
+    const shown: [RosterRow, TranscriptHit][] = [];
+    for (const hit of result?.results ?? []) {
+      const row = byUuid.get(hit.uuid);
+      if (!row || rowEls.has(row.key) || !matchesFacets(facets, row.facets)) continue;
+      shown.push([row, hit]);
+    }
+    if (shown.length > 0 || st.status !== "searching") {
+      want.push(groupHeader("transcripts", false, String(shown.length)));
+    }
+    for (const [row, hit] of shown) {
+      latestRows.set(row.key, row);
+      visibleRows.push(row);
+      transcriptRows.add(row.key);
+      const item = transcriptRow(row, hit, st.query.words, now);
+      rowEls.set(row.key, item);
+      want.push(item);
+    }
+    want.push(transcriptFoot(st, shown.length));
+  }
+
+  function transcriptRow(row: RosterRow, hit: TranscriptHit, words: readonly string[], now: number): HTMLElement {
+    const sig = JSON.stringify([rowSig(row, now), hit.snippet, hit.role, hit.hits, words]);
+    return rowCache.get(`t:${row.key}`, sig, () => {
+      const item = renderRailRow(row, now);
+      item.classList.add("rail-row--hit");
+      const snip = el("span", "rail-row-snippet");
+      const who = el("span", "rail-row-snippet-who");
+      who.textContent = hit.role === "user" ? "you" : "claude";
+      snip.append(who);
+      for (const part of markWords(hit.snippet, words)) {
+        if (part.hit) {
+          const m = el("mark");
+          m.textContent = part.text;
+          snip.append(m);
+        } else {
+          snip.append(document.createTextNode(part.text));
+        }
+      }
+      snip.title = `${hit.hits} message${hit.hits === 1 ? "" : "s"} mention ${words.join(" / ")}`;
+      item.querySelector(".rail-row-body")?.append(snip);
+      return item;
+    });
+  }
+
+  function transcriptFoot(st: Exclude<TranscriptState, { status: "idle" }>, shown: number): HTMLElement {
+    const since = st.query.since;
+    const span = windowLabel(since);
+    let text: string;
+    if (st.status === "searching") text = `searching ${span}…`;
+    else if (st.status === "error") text = "transcript search failed";
+    else if (st.result.truncated) text = `newest ${st.result.results.length} from ${span}`;
+    else text = shown === 0 ? `nothing in ${span}` : `${span} · ${st.result.scanned} sessions read`;
+    const wider = st.status === "done" && !st.result.truncated ? widerWindow(since) : null;
+    const sig = JSON.stringify([text, wider]);
+    return rowCache.get("transcript-foot", sig, () => {
+      const foot = el("div", "rail-transcript-foot");
+      const label = el("span", "rail-transcript-foot-text");
+      label.textContent = text;
+      foot.append(label);
+      if (wider) {
+        const btn = el("button", "rail-transcript-wider");
+        btn.type = "button";
+        btn.textContent = `search ${windowLabel(wider)}`;
+        btn.title = `Adds in:${wider} to the search; in:all reaches every session`;
+        btn.addEventListener("click", () => {
+          searchInput.value = withWindow(searchInput.value, wider);
+          searchInput.dispatchEvent(new Event("input"));
+        });
+        foot.append(btn);
+      }
+      return foot;
+    });
+  }
+
+  function rowSig(row: RosterRow, now: number): string {
+    return JSON.stringify([
       row.label,
       row.cwd,
       row.cwdChip,
@@ -415,7 +526,10 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
       deps.hasTab?.(row) ?? true,
       noteOf(row),
     ]);
-    return rowCache.get(row.key, sig, () => renderRailRow(row, now));
+  }
+
+  function railRow(row: RosterRow, now: number): HTMLElement {
+    return rowCache.get(row.key, rowSig(row, now), () => renderRailRow(row, now));
   }
 
   function renderRailRow(row: RosterRow, now: number): HTMLElement {
