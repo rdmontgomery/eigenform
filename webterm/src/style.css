@@ -639,6 +639,8 @@ a.rail-feed-title:hover { text-decoration: underline; }
   background: transparent;
   transition: background 0.12s;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
 }
 .rail-row:hover { background: var(--raised-2); }
 

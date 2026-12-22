@@ -19,10 +19,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 export function syncChildren(parent: Element, want: readonly Element[]): void {
   const keep = new Set(want);
   for (const c of [...parent.children]) if (!keep.has(c)) c.remove();
-  want.forEach((node, i) => {
-    const at = parent.children[i] ?? null;
-    if (at !== node) parent.insertBefore(node, at);
-  });
+  // A cursor, not `parent.children[i]`: indexing the live collection after each
+  // insert recounts it, which made attaching thousands of rows quadratic.
+  let at = parent.firstElementChild;
+  for (const node of want) {
+    if (node === at) at = at.nextElementSibling;
+    else parent.insertBefore(node, at);
+  }
 }
 
 /**
@@ -44,8 +47,9 @@ export class KeyedEls<E extends Element = HTMLElement> {
     return el;
   }
 
-  sweep(): void {
-    for (const k of this.els.keys()) if (!this.used.has(k)) this.els.delete(k);
+  /** Forget the elements not asked for since the last sweep, except those `keep` holds on to. */
+  sweep(keep?: (key: string) => boolean): void {
+    for (const k of this.els.keys()) if (!this.used.has(k) && !keep?.(k)) this.els.delete(k);
     this.used.clear();
   }
 
