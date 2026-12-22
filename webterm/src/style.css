@@ -2087,8 +2087,10 @@ a.rail-feed-title:hover { text-decoration: underline; }
   white-space: nowrap;
 }
 .artifact-btn { width: 24px; height: 24px; }
-/* The document renders on its own background: artifacts assume a page, not chrome. */
-.artifact-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+/* The document renders on its own background: artifacts assume a page, not chrome.
+   The scheme is pinned to match the white: when a frame inherits dark, a page that
+   resolves to dark gets a transparent canvas, so its white text lands on this white. */
+.artifact-frame { flex: 1; width: 100%; border: 0; background: #fff; color-scheme: light; }
 .artifact-empty {
   padding: 24px 18px;
   font-size: 12.5px;
