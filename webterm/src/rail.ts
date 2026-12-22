@@ -181,7 +181,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   let searchQuery = "";
 
   // Search through what was said, below the title matches (transcript-search.ts).
-  const transcript = createTranscriptSearch({ onUpdate: () => renderRail() });
+  const transcript = createTranscriptSearch({ onUpdate: () => renderSoon() });
   /** Rows shown under "In transcripts": their preview marks the words. */
   const transcriptRows = new Set<string>();
   const transcriptWords = (): readonly string[] | undefined => {
@@ -313,8 +313,22 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     searchQuery = searchInput.value.trim().toLowerCase();
     searchClear.hidden = searchInput.value === "";
     transcript.set(searchInput.value);
-    renderRail();
+    renderSoon();
   });
+
+  // Filtering thousands of rows takes longer than a frame. Rendering after the next
+  // paint lets the typed letter show first, and folds a burst of keystrokes and
+  // search updates into one render.
+  let renderQueued = false;
+  function renderSoon() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        if (renderQueued) renderRail();
+      }),
+    );
+  }
 
   searchClear.addEventListener("click", () => {
     searchInput.value = "";
@@ -323,6 +337,7 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
   });
 
   function renderRail() {
+    renderQueued = false;
     // Guard: don't clobber an active inline-rename input.
     if (railScroll.contains(document.activeElement) &&
         document.activeElement instanceof HTMLInputElement &&
@@ -382,7 +397,10 @@ export function mountRail(els: RailElements, deps: RailDeps): RailHandle {
     transcriptRows.clear();
     if (tstate.status !== "idle") renderTranscriptHits(tstate, want, now);
 
-    rowCache.sweep();
+    // A row the search hides keeps its element while its session is in the roster:
+    // rebuilding thousands of rows when the search clears takes about a second.
+    const inRoster = new Set(lastRows.map((r) => r.key));
+    rowCache.sweep((k) => inRoster.has(k));
     for (const k of latestRows.keys()) if (!rowEls.has(k)) latestRows.delete(k);
     syncChildren(railScroll, want);
 
