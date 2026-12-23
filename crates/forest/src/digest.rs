@@ -23,9 +23,11 @@
 //! `ticket` (`ABC-123`, as written: keys are upper case).
 //! Repo keys are lowercased: GitHub is case-insensitive, and so is the search.
 //!
-//! A third product is the session's **inbox of peer messages**: each `user` row Claude Code
-//! wrote for a message another session sent it (`origin.kind == "peer"`), reduced to the
-//! sender's peer name, its pid and when it arrived. The session graph draws these as edges.
+//! A third product is the session's **inbox of peer messages**: each row Claude Code wrote
+//! for a message another session sent it (`origin.kind == "peer"`), reduced to the sender's
+//! peer name, its pid and when it arrived. One that starts a turn is a `user` row; one
+//! absorbed mid-turn is an `attachment` of type `queued_command`. A subagent's hand-back has
+//! the same kind plus a `senderTaskId`, and isn't one. The session graph draws these as edges.
 //!
 //! JSONL transcripts are append-only, so the persisted state carries the byte offset it
 //! has read to and a refresh parses only the new tail. A file that shrank was rewritten:
@@ -39,7 +41,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 /// Bump when the persisted shape or the extraction rules change: older state is rebuilt.
-const VERSION: u64 = 4;
+const VERSION: u64 = 5;
 /// Most facets kept in state per side; bounds a pathological transcript.
 const STATE_CAP: usize = 256;
 /// Most facets reported per side (what travels in every forest push).
@@ -205,7 +207,7 @@ impl State {
                 self.acc = 0;
             }
             Some("user") => {
-                self.peer_message(v);
+                self.peer_message(v, v.get("origin"));
                 let meta = v.get("isMeta").and_then(Value::as_bool) == Some(true);
                 let content = v.get("message").and_then(|m| m.get("content"));
                 if let Some(s) = content.and_then(Value::as_str) {
@@ -225,15 +227,24 @@ impl State {
                     }
                 }
             }
+            Some("attachment") => {
+                if let Some(a) = v.get("attachment") {
+                    if a.get("type").and_then(Value::as_str) == Some("queued_command") {
+                        self.peer_message(v, a.get("origin"));
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    fn peer_message(&mut self, v: &Value) {
-        let Some(origin) = v.get("origin") else {
+    fn peer_message(&mut self, v: &Value, origin: Option<&Value>) {
+        let Some(origin) = origin else {
             return;
         };
-        if origin.get("kind").and_then(Value::as_str) != Some("peer") {
+        if origin.get("kind").and_then(Value::as_str) != Some("peer")
+            || origin.get("senderTaskId").is_some()
+        {
             return;
         }
         let Some(from) = origin.get("name").and_then(Value::as_str) else {
