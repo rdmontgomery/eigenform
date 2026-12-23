@@ -388,3 +388,61 @@ fn messages_from_peer_sessions_are_the_inbox_and_nothing_else_is() {
     std::fs::write(&p, lines.concat()).unwrap();
     assert_eq!(cached_digest(state.path(), "sid", &p), d);
 }
+
+#[test]
+fn a_peer_message_absorbed_mid_turn_is_in_the_inbox() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path();
+    let p = cwd.join("s.jsonl");
+    let prompt =
+        "<cross-session-message from-name=\"app-dd\">see acme/app#12</cross-session-message>";
+    let lines = [
+        user(cwd, "hello"),
+        // One delivery is logged twice: leaving the queue, then as the attachment.
+        line(
+            json!({"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn",
+            "timestamp":"2026-01-01T00:00:01Z","content":prompt}),
+        ),
+        line(
+            json!({"type":"attachment","cwd":cwd,"timestamp":"2026-01-01T00:00:00Z",
+            "attachment":{"type":"queued_command","prompt":prompt,"isMeta":true,
+                "origin":{"kind":"peer","verifiedPeerPid":4242,"name":"app-dd"}}}),
+        ),
+        // Something the user typed while the turn ran.
+        line(
+            json!({"type":"attachment","cwd":cwd,"timestamp":"2026-01-01T00:00:02Z",
+            "attachment":{"type":"queued_command","prompt":"typed","origin":{"kind":"human"}}}),
+        ),
+    ];
+    std::fs::write(&p, lines.concat()).unwrap();
+
+    let d = session_digest(&p);
+    let got: Vec<(&str, Option<u32>, &str)> = d
+        .peers
+        .iter()
+        .map(|m| (m.from.as_str(), m.pid, m.at.as_str()))
+        .collect();
+    assert_eq!(got, vec![("app-dd", Some(4242), "2026-01-01T00:00:00Z")]);
+    assert!(d.facets.mention.is_empty());
+}
+
+#[test]
+fn a_subagents_hand_back_is_not_a_peer_message() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path();
+    let p = cwd.join("s.jsonl");
+    let origin =
+        json!({"kind":"peer","from":"a1b2","senderTaskId":"a1b2","name":"general-purpose"});
+    let lines = [
+        line(
+            json!({"type":"user","cwd":cwd,"isMeta":true,"timestamp":"2026-01-01T00:00:00Z",
+            "origin":origin,"message":{"role":"user","content":"report"}}),
+        ),
+        line(
+            json!({"type":"attachment","cwd":cwd,"timestamp":"2026-01-01T00:00:01Z",
+            "attachment":{"type":"queued_command","prompt":"report","origin":origin}}),
+        ),
+    ];
+    std::fs::write(&p, lines.concat()).unwrap();
+    assert!(session_digest(&p).peers.is_empty());
+}
